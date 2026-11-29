@@ -16,5 +16,10 @@ dependencies:
   shared_preferences: ^2.3.2
   flutter_local_notifications: ^18.0.1
 
+# Arregla un error de compilación: record_linux 0.7.x es incompatible
+# con record_platform_interface 1.6 (no afecta a Android).
+dependency_overrides:
+  record_linux: ^1.1.1
+
 flutter:
   uses-material-design: true
