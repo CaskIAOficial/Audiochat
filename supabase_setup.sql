@@ -1,4 +1,5 @@
 -- Pega TODO esto en Supabase > SQL Editor > New query > Run
+-- Se puede ejecutar varias veces sin dar error.
 
 create table if not exists topics (
   id uuid primary key default gen_random_uuid(),
@@ -27,20 +28,36 @@ create index if not exists messages_topic_idx on messages (topic_id, created_at)
 alter table topics enable row level security;
 alter table messages enable row level security;
 
+drop policy if exists "topics abiertos" on topics;
 create policy "topics abiertos" on topics
   for all to anon using (true) with check (true);
+
+drop policy if exists "messages abiertos" on messages;
 create policy "messages abiertos" on messages
   for all to anon using (true) with check (true);
 
 -- Tiempo real (para que los audios lleguen al instante)
-alter publication supabase_realtime add table topics, messages;
+do $$
+begin
+  begin
+    alter publication supabase_realtime add table topics;
+  exception when duplicate_object then null;
+  end;
+  begin
+    alter publication supabase_realtime add table messages;
+  exception when duplicate_object then null;
+  end;
+end $$;
 
 -- Carpeta de almacenamiento para los audios
 insert into storage.buckets (id, name, public)
 values ('audios', 'audios', true)
 on conflict (id) do nothing;
 
+drop policy if exists "subir audios" on storage.objects;
 create policy "subir audios" on storage.objects
   for insert to anon with check (bucket_id = 'audios');
+
+drop policy if exists "leer audios" on storage.objects;
 create policy "leer audios" on storage.objects
   for select to anon using (bucket_id = 'audios');
