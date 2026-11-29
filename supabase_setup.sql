@@ -22,6 +22,20 @@ create table if not exists messages (
   created_at timestamptz not null default now()
 );
 
+-- Tamaño del audio en el servidor (para la barra de almacenamiento)
+alter table messages add column if not exists size_bytes bigint;
+
+-- Ajustes compartidos entre los dos (días que un audio está en el servidor)
+create table if not exists room_settings (
+  room text primary key,
+  retention_days int not null default 20 check (retention_days between 10 and 30),
+  updated_at timestamptz not null default now()
+);
+alter table room_settings enable row level security;
+drop policy if exists "settings abiertos" on room_settings;
+create policy "settings abiertos" on room_settings
+  for all to anon using (true) with check (true);
+
 create index if not exists messages_room_idx on messages (room, created_at);
 create index if not exists messages_topic_idx on messages (topic_id, created_at);
 
@@ -45,6 +59,10 @@ begin
   end;
   begin
     alter publication supabase_realtime add table messages;
+  exception when duplicate_object then null;
+  end;
+  begin
+    alter publication supabase_realtime add table room_settings;
   exception when duplicate_object then null;
   end;
 end $$;

@@ -3,11 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:archive/archive_io.dart' show ZipFileEncoder, extractFileToDisk;
 import 'package:audioplayers/audioplayers.dart';
+import 'package:cross_file/cross_file.dart';
+import 'package:file_selector/file_selector.dart' show openFile;
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -17,11 +21,14 @@ const _supabaseKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 const _buildNumber = int.fromEnvironment('BUILD_NUMBER', defaultValue: 0);
 const _releasesApi =
     'https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest';
+const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
+const _defaultRetention = 20; // días que un audio está en el servidor
 
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
+bool storageDeleteBlocked = false; // falta el permiso de borrado en Supabase
 
 SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
@@ -35,9 +42,21 @@ String get deviceId {
   return id;
 }
 
-String fmt(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+String p2(int n) => n.toString().padLeft(2, '0');
+String fmt(int s) => '${s ~/ 60}:${p2(s % 60)}';
+String fmtBytes(num b) {
+  if (b >= 1073741824) return '${(b / 1073741824).toStringAsFixed(2)} GB';
+  if (b >= 1048576) return '${(b / 1048576).toStringAsFixed(0)} MB';
+  return '${(b / 1024).toStringAsFixed(0)} KB';
+}
+
 int createdMs(Map<String, dynamic> m) =>
     DateTime.parse(m['created_at'] as String).millisecondsSinceEpoch;
+
+/// Tamaño aproximado de un audio en el servidor (si no se guardó, se estima).
+int audioBytes(Map<String, dynamic> m) =>
+    (m['size_bytes'] as num?)?.toInt() ??
+    (((m['duration_ms'] as num?) ?? 0) * 6).toInt();
 
 /// Ordena del más antiguo al más nuevo.
 List<Map<String, dynamic>> sorted(List<Map<String, dynamic>> d) =>
@@ -56,6 +75,149 @@ void markHeard(Iterable<String> ids) {
 
 void snack(BuildContext c, String s) =>
     ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(s)));
+
+// ───────────────────────── Audios guardados en el móvil ─────────────────────────
+
+Set<String> localIds = {}; // ids de mensajes con el audio ya en este móvil
+final localTick = ValueNotifier<int>(0); // avisa cuando cambia lo descargado
+Directory? _audioDirCache;
+
+Future<Directory> audioDir() async {
+  if (_audioDirCache != null) return _audioDirCache!;
+  final base = await getApplicationDocumentsDirectory();
+  final d = Directory('${base.path}/audios');
+  if (!await d.exists()) await d.create(recursive: true);
+  return _audioDirCache = d;
+}
+
+Future<File> localFile(String id) async =>
+    File('${(await audioDir()).path}/$id.m4a');
+
+Future<void> loadLocalIds() async {
+  final d = await audioDir();
+  localIds = d
+      .listSync()
+      .whereType<File>()
+      .map((f) => f.uri.pathSegments.last)
+      .where((n) => n.endsWith('.m4a'))
+      .map((n) => n.substring(0, n.length - 4))
+      .toSet();
+  localTick.value++;
+}
+
+Future<void> saveLocalCopy(String id, File src) async {
+  final dst = await localFile(id);
+  await src.copy(dst.path);
+  localIds.add(id);
+  localTick.value++;
+}
+
+Future<void> _removeLocal(List<Map<String, dynamic>> list) async {
+  for (final m in list) {
+    final id = m['id'] as String;
+    try {
+      final f = await localFile(id);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+    localIds.remove(id);
+  }
+  localTick.value++;
+}
+
+final _dlQueue = <Map<String, dynamic>>[];
+final _dlQueued = <String>{};
+bool _dlRunning = false;
+
+/// Descarga el audio al móvil (como WhatsApp), de uno en uno.
+void enqueueDownload(Map<String, dynamic> m) {
+  final id = m['id'] as String;
+  if (m['kind'] != 'audio' || m['audio_url'] == null) return;
+  if (localIds.contains(id) || _dlQueued.contains(id)) return;
+  _dlQueued.add(id);
+  _dlQueue.add(m);
+  _pumpDownloads();
+}
+
+Future<void> _pumpDownloads() async {
+  if (_dlRunning) return;
+  _dlRunning = true;
+  while (_dlQueue.isNotEmpty) {
+    final m = _dlQueue.removeAt(0);
+    final id = m['id'] as String;
+    try {
+      await _download(id, m['audio_url'] as String);
+    } catch (_) {}
+    _dlQueued.remove(id);
+  }
+  _dlRunning = false;
+}
+
+Future<void> _download(String id, String url) async {
+  final dst = await localFile(id);
+  final part = File('${dst.path}.part');
+  final client = HttpClient();
+  try {
+    final req = await client.getUrl(Uri.parse(url));
+    final res = await req.close();
+    if (res.statusCode != 200) {
+      await res.drain();
+      throw HttpException('HTTP ${res.statusCode}');
+    }
+    await res.pipe(part.openWrite());
+    await part.rename(dst.path);
+    localIds.add(id);
+    localTick.value++;
+  } finally {
+    client.close();
+  }
+}
+
+Future<bool> _urlAlive(String url) async {
+  final client = HttpClient();
+  try {
+    final req = await client.headUrl(Uri.parse(url));
+    final res = await req.close();
+    await res.drain();
+    return res.statusCode == 200;
+  } catch (_) {
+    return false;
+  } finally {
+    client.close();
+  }
+}
+
+/// Quita del servidor los audios con más de [days] días, pero solo los que
+/// este móvil ya tiene guardados. El mensaje se queda; solo caduca el audio.
+Future<int> cleanupExpired(List<Map<String, dynamic>> data, int days) async {
+  final limit = DateTime.now().subtract(Duration(days: days)).millisecondsSinceEpoch;
+  final old = data
+      .where((m) =>
+          m['kind'] == 'audio' &&
+          m['audio_url'] != null &&
+          createdMs(m) < limit &&
+          localIds.contains(m['id']))
+      .toList();
+  if (old.isEmpty) return 0;
+  final paths = old.map((m) => (m['audio_url'] as String).split('/audios/').last).toList();
+  final removed = await sb.storage.from('audios').remove(paths);
+  if (removed.isEmpty) {
+    // O ya los borró el otro móvil, o falta el permiso de borrado en Supabase
+    if (await _urlAlive(old.first['audio_url'] as String)) {
+      storageDeleteBlocked = true;
+      return 0;
+    }
+  }
+  storageDeleteBlocked = false;
+  final ids = old.map((m) => m['id'] as String).toList();
+  for (var i = 0; i < ids.length; i += 50) {
+    await sb
+        .from('messages')
+        .update({'audio_url': null}).inFilter('id', ids.sublist(i, min(i + 50, ids.length)));
+  }
+  return old.length;
+}
+
+// ───────────────────────── Borrar ─────────────────────────
 
 Future<bool> confirm(BuildContext c, String title, String text) async {
   final r = await showDialog<bool>(
@@ -100,12 +262,14 @@ Future<void> deleteMessages(List<Map<String, dynamic>> list) async {
         .inFilter('id', ids.sublist(i, min(i + 50, ids.length)));
   }
   await _removeFiles(_audioPaths(list));
+  await _removeLocal(list);
 }
 
 /// Borra un tema entero con todos sus mensajes.
 Future<void> deleteTopic(String topicId, List<Map<String, dynamic>> topicMsgs) async {
   await sb.from('topics').delete().eq('id', topicId);
   await _removeFiles(_audioPaths(topicMsgs));
+  await _removeLocal(topicMsgs);
 }
 
 Future<void> notify(String title, String body) {
@@ -123,6 +287,8 @@ Future<void> notify(String title, String body) {
     ),
   );
 }
+
+// ───────────────────────── Actualizar la app ─────────────────────────
 
 /// Busca una versión nueva en GitHub Releases y ofrece descargarla.
 Future<void> checkUpdate(BuildContext context) async {
@@ -178,10 +344,61 @@ Future<void> checkUpdate(BuildContext context) async {
   }
 }
 
+// ───────────────────────── Importar copia de seguridad ─────────────────────────
+
+/// Elige un .zip de copia de seguridad y restaura audios, no escuchados,
+/// código, nombre e identidad. Devuelve true si se restauró.
+Future<bool> importBackup() async {
+  final picked = await openFile();
+  if (picked == null) return false;
+  final tmp = await getTemporaryDirectory();
+  final zipTmp = File('${tmp.path}/import.zip');
+  await picked.openRead().cast<List<int>>().pipe(zipTmp.openWrite());
+  final outDir = Directory('${tmp.path}/import_out');
+  if (await outDir.exists()) await outDir.delete(recursive: true);
+  await outDir.create(recursive: true);
+  try {
+    await extractFileToDisk(zipTmp.path, outDir.path);
+    final meta = File('${outDir.path}/data.json');
+    if (!await meta.exists()) {
+      throw Exception('Ese archivo no es una copia de seguridad de AudioChat');
+    }
+    final j = jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
+    final r = j['room'] as String?;
+    final n = j['name'] as String?;
+    final d = j['device'] as String?;
+    if (r == null || n == null || d == null) {
+      throw Exception('La copia está incompleta');
+    }
+    await prefs.setString('room', r);
+    await prefs.setString('name', n);
+    await prefs.setString('device', d); // así tus mensajes siguen siendo tuyos
+    markHeard(((j['heard'] as List?) ?? []).cast<String>());
+    final dst = await audioDir();
+    final audios = Directory('${outDir.path}/audios');
+    if (await audios.exists()) {
+      for (final f in audios.listSync().whereType<File>()) {
+        final name = f.uri.pathSegments.last;
+        if (!name.endsWith('.m4a')) continue;
+        final target = File('${dst.path}/$name');
+        if (!await target.exists()) await f.copy(target.path);
+      }
+    }
+    await loadLocalIds();
+    return true;
+  } finally {
+    try {
+      await outDir.delete(recursive: true);
+      await zipTmp.delete();
+    } catch (_) {}
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
   _heard = (prefs.getStringList('heard') ?? []).toSet();
+  await loadLocalIds();
   // Limpia la URL por si se copió con algo extra (/rest/v1/, barra final, espacios)
   final u = Uri.parse(_supabaseUrl.trim());
   final cleanUrl = u.host.isEmpty ? _supabaseUrl.trim() : '${u.scheme}://${u.host}';
@@ -216,7 +433,9 @@ class _AppState extends State<App> {
         brightness: Brightness.dark,
         useMaterial3: true,
       ),
-      home: logged ? HomeScreen(onLogout: refresh) : SetupScreen(onDone: refresh),
+      home: logged
+          ? HomeScreen(key: ValueKey('$room|$deviceId'), onLogout: refresh)
+          : SetupScreen(onDone: refresh),
     );
   }
 }
@@ -233,6 +452,7 @@ class SetupScreen extends StatefulWidget {
 class _SetupScreenState extends State<SetupScreen> {
   final codeC = TextEditingController(text: room);
   final nameC = TextEditingController(text: myName);
+  bool importing = false;
 
   Future<void> _enter() async {
     final code = codeC.text.trim().toLowerCase();
@@ -244,6 +464,17 @@ class _SetupScreenState extends State<SetupScreen> {
     await prefs.setString('room', code);
     await prefs.setString('name', name);
     widget.onDone();
+  }
+
+  Future<void> _import() async {
+    setState(() => importing = true);
+    try {
+      if (await importBackup()) widget.onDone();
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo importar: $e');
+    } finally {
+      if (mounted) setState(() => importing = false);
+    }
   }
 
   @override
@@ -278,6 +509,18 @@ class _SetupScreenState extends State<SetupScreen> {
                 width: double.infinity,
                 child: FilledButton(onPressed: _enter, child: const Text('Entrar')),
               ),
+              const SizedBox(height: 12),
+              if (importing)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: CircularProgressIndicator(),
+                )
+              else
+                TextButton.icon(
+                  onPressed: _import,
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('Importar copia de seguridad'),
+                ),
             ],
           ),
         ),
@@ -309,7 +552,11 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> messages = [];
   final seen = <String>{};
   bool firstLoad = true;
-  StreamSubscription? subT, subM;
+  int retention = _defaultRetention; // días en el servidor (compartido)
+  bool settingsLoaded = false;
+  bool cleaning = false;
+  StreamSubscription? subT, subM, subS;
+  Timer? cleanTimer;
 
   @override
   void initState() {
@@ -328,6 +575,28 @@ class _HomeScreenState extends State<HomeScreen> {
         .eq('room', room)
         .order('created_at', ascending: true)
         .listen(_onMessages);
+    subS = sb
+        .from('room_settings')
+        .stream(primaryKey: ['room'])
+        .eq('room', room)
+        .listen((rows) {
+      if (!mounted) return;
+      setState(() {
+        if (rows.isNotEmpty) {
+          retention =
+              ((rows.first['retention_days'] as num?)?.toInt() ?? _defaultRetention)
+                  .clamp(10, 30)
+                  .toInt();
+        }
+        settingsLoaded = true;
+      });
+      _maybeCleanup();
+    }, onError: (_) {
+      // La tabla de ajustes aún no existe: se usan los 20 días por defecto
+      settingsLoaded = true;
+      _maybeCleanup();
+    });
+    cleanTimer = Timer.periodic(const Duration(hours: 3), (_) => _maybeCleanup());
   }
 
   void _onMessages(List<Map<String, dynamic>> raw) {
@@ -352,12 +621,30 @@ class _HomeScreenState extends State<HomeScreen> {
     seen.addAll(data.map((m) => m['id'] as String));
     firstLoad = false;
     setState(() => messages = data);
+    for (final m in data) {
+      enqueueDownload(m); // guarda el audio en el móvil
+    }
+    _maybeCleanup();
+  }
+
+  Future<void> _maybeCleanup() async {
+    if (cleaning || firstLoad || !settingsLoaded) return;
+    cleaning = true;
+    try {
+      final n = await cleanupExpired(messages, retention);
+      if (n > 0 && mounted) setState(() {});
+    } catch (_) {
+    } finally {
+      cleaning = false;
+    }
   }
 
   @override
   void dispose() {
+    cleanTimer?.cancel();
     subT?.cancel();
     subM?.cancel();
+    subS?.cancel();
     super.dispose();
   }
 
@@ -441,31 +728,79 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Widget _storageBar() {
+    final online = messages
+        .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
+        .toList();
+    final used = online.fold<int>(0, (a, m) => a + audioBytes(m));
+    final frac = (used / _storageLimit).clamp(0.0, 1.0).toDouble();
+    String when;
+    if (online.isEmpty) {
+      when = 'No hay audios en el servidor';
+    } else {
+      final oldest = online.map(createdMs).reduce(min);
+      final freeAt =
+          DateTime.fromMillisecondsSinceEpoch(oldest).add(Duration(days: retention));
+      final days = (freeAt.difference(DateTime.now()).inHours / 24).ceil();
+      when = days <= 0
+          ? 'Se liberará espacio hoy'
+          : 'Se liberará espacio en $days día${days == 1 ? '' : 's'}';
+    }
+    final left = max(0, _storageLimit - used);
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: Colors.white12)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Almacenamiento en línea: ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(
+              value: frac,
+              minHeight: 8,
+              borderRadius: BorderRadius.circular(4),
+              color: frac > 0.85 ? Colors.redAccent : null,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '$when · los audios se borran del servidor a los $retention días',
+              style: const TextStyle(fontSize: 11.5, color: Colors.white60),
+            ),
+            if (storageDeleteBlocked)
+              const Text(
+                '⚠️ Falta el permiso de borrado en Supabase (ejecuta el SQL de actualización)',
+                style: TextStyle(fontSize: 11.5, color: Colors.orangeAccent),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Temas'),
         actions: [
-          PopupMenuButton<String>(
-            onSelected: (v) async {
-              if (v == 'update') {
-                checkUpdate(context);
-              } else if (v == 'out') {
-                await prefs.remove('room');
-                await prefs.remove('name');
-                widget.onLogout();
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                  enabled: false,
-                  child: Text('Código: $room · versión $_buildNumber')),
-              const PopupMenuItem(
-                  value: 'update', child: Text('Buscar actualización')),
-              const PopupMenuItem(
-                  value: 'out', child: Text('Cambiar código / nombre')),
-            ],
+          IconButton(
+            tooltip: 'Ajustes',
+            icon: const Icon(Icons.settings),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => SettingsScreen(onRefresh: widget.onLogout)),
+            ).then((_) {
+              if (mounted) setState(() {});
+            }),
           ),
         ],
       ),
@@ -516,10 +851,243 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               },
             ),
+      bottomNavigationBar: _storageBar(),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _newTopic,
         icon: const Icon(Icons.add),
         label: const Text('Nuevo tema'),
+      ),
+    );
+  }
+}
+
+// ───────────────────────── Ajustes ─────────────────────────
+
+class SettingsScreen extends StatefulWidget {
+  final VoidCallback onRefresh;
+  const SettingsScreen({super.key, required this.onRefresh});
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  double days = _defaultRetention.toDouble();
+  bool loaded = false;
+  String? settingsError;
+  int localCount = 0;
+  int localBytes = 0;
+  bool busy = false;
+  String busyText = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+    _loadLocal();
+  }
+
+  Future<void> _loadSettings() async {
+    try {
+      final r = await sb.from('room_settings').select().eq('room', room).maybeSingle();
+      days = ((r?['retention_days'] as num?)?.toDouble() ?? _defaultRetention.toDouble())
+          .clamp(10, 30)
+          .toDouble();
+    } catch (_) {
+      settingsError = 'Falta actualizar Supabase (SQL de actualización) para poder '
+          'cambiar los días entre los dos.';
+    }
+    if (mounted) setState(() => loaded = true);
+  }
+
+  Future<void> _loadLocal() async {
+    final d = await audioDir();
+    var n = 0, b = 0;
+    for (final f in d.listSync().whereType<File>()) {
+      if (f.path.endsWith('.m4a')) {
+        n++;
+        b += f.lengthSync();
+      }
+    }
+    if (mounted) {
+      setState(() {
+        localCount = n;
+        localBytes = b;
+      });
+    }
+  }
+
+  Future<void> _saveDays(double v) async {
+    try {
+      await sb.from('room_settings').upsert({
+        'room': room,
+        'retention_days': v.round(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      if (mounted) {
+        snack(context,
+            'Guardado: los audios se borrarán del servidor a los ${v.round()} días (para los dos)');
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo guardar: $e');
+    }
+  }
+
+  Future<void> _export() async {
+    setState(() {
+      busy = true;
+      busyText = 'Preparando la copia de seguridad… puede tardar un poco';
+    });
+    try {
+      final tmp = await getTemporaryDirectory();
+      final now = DateTime.now();
+      final stamp = '${now.year}${p2(now.month)}${p2(now.day)}_${p2(now.hour)}${p2(now.minute)}';
+      final zipPath = '${tmp.path}/audiochat_copia_$stamp.zip';
+      final metaFile = File('${tmp.path}/data.json');
+      await metaFile.writeAsString(jsonEncode({
+        'version': 1,
+        'room': room,
+        'name': myName,
+        'device': deviceId,
+        'heard': _heard.toList(),
+        'exported_at': now.toIso8601String(),
+      }));
+      final dir = await audioDir();
+      final files = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.m4a'))
+          .toList();
+      final enc = ZipFileEncoder();
+      await enc.create(zipPath);
+      await enc.addFile(metaFile, 'data.json');
+      for (final f in files) {
+        await enc.addFile(f, 'audios/${f.uri.pathSegments.last}');
+      }
+      await enc.close();
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(zipPath)],
+        text: 'Copia de seguridad de AudioChat',
+      ));
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo exportar: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _import() async {
+    setState(() {
+      busy = true;
+      busyText = 'Importando la copia de seguridad…';
+    });
+    try {
+      final ok = await importBackup();
+      if (ok) {
+        widget.onRefresh();
+        await _loadLocal();
+        if (mounted) snack(context, 'Copia importada');
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo importar: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _logout() async {
+    final ok = await confirm(context, 'Cambiar código / nombre',
+        'Se cerrará tu sesión en este móvil. Los audios guardados no se borran.');
+    if (!ok) return;
+    await prefs.remove('room');
+    await prefs.remove('name');
+    if (!mounted) return;
+    Navigator.popUntil(context, (r) => r.isFirst);
+    widget.onRefresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ajustes')),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        children: [
+          if (busy) ...[
+            const LinearProgressIndicator(),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(busyText),
+            ),
+          ],
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Text('Borrado automático en el servidor',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+            child: Text(
+              'Los audios se guardan en vuestros móviles. En el servidor se borran '
+              'pasados estos días, y el cambio vale para los dos.',
+              style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
+            ),
+          ),
+          if (!loaded)
+            const Padding(padding: EdgeInsets.all(16), child: LinearProgressIndicator())
+          else ...[
+            Slider(
+              min: 10,
+              max: 30,
+              divisions: 20,
+              value: days,
+              label: '${days.round()} días',
+              onChanged: settingsError == null ? (v) => setState(() => days = v) : null,
+              onChangeEnd: settingsError == null ? _saveDays : null,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                settingsError ?? '${days.round()} días (de 10 a 30)',
+                style: TextStyle(
+                    color: settingsError == null ? null : Colors.orangeAccent),
+              ),
+            ),
+          ],
+          const Divider(height: 32),
+          ListTile(
+            leading: const Icon(Icons.phone_android),
+            title: const Text('Guardado en este móvil'),
+            subtitle: Text('$localCount audios · ${fmtBytes(localBytes)}'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.file_upload_outlined),
+            title: const Text('Exportar copia de seguridad'),
+            subtitle: const Text(
+                'Crea un .zip con tus audios y lo no escuchado, para guardarlo o cambiar de móvil'),
+            enabled: !busy,
+            onTap: _export,
+          ),
+          ListTile(
+            leading: const Icon(Icons.file_download_outlined),
+            title: const Text('Importar copia de seguridad'),
+            subtitle: const Text('Restaura los audios desde un .zip'),
+            enabled: !busy,
+            onTap: _import,
+          ),
+          const Divider(height: 32),
+          ListTile(
+            leading: const Icon(Icons.system_update),
+            title: const Text('Buscar actualización'),
+            subtitle: Text('Versión $_buildNumber'),
+            onTap: () => checkUpdate(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.logout),
+            title: const Text('Cambiar código / nombre'),
+            subtitle: Text('Código actual: $room · Nombre: $myName'),
+            onTap: _logout,
+          ),
+        ],
       ),
     );
   }
@@ -613,18 +1181,22 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     setState(() => sending = true);
     try {
+      final file = File(path);
       final name = '$topicId/${DateTime.now().microsecondsSinceEpoch}_$deviceId.m4a';
       await sb.storage.from('audios').upload(
             name,
-            File(path),
+            file,
             fileOptions: const FileOptions(contentType: 'audio/mp4'),
           );
       final url = sb.storage.from('audios').getPublicUrl(name);
-      await _insert({
+      final row = await _insertRow({
         'kind': 'audio',
         'audio_url': url,
         'duration_ms': duration * 1000,
+        'size_bytes': await file.length(),
       });
+      // Tu propio audio también queda guardado en tu móvil
+      await saveLocalCopy(row['id'] as String, file);
     } catch (e) {
       if (mounted) snack(context, 'No se pudo enviar el audio: $e');
     } finally {
@@ -641,20 +1213,33 @@ class _ChatScreenState extends State<ChatScreen> {
     textC.clear();
     setState(() {});
     try {
-      await _insert({'kind': 'text', 'body': text});
+      await _insertRow({'kind': 'text', 'body': text});
     } catch (e) {
       if (mounted) snack(context, 'No se pudo enviar: $e');
     }
   }
 
-  Future<void> _insert(Map<String, dynamic> data) {
-    return sb.from('messages').insert({
-      'room': room,
-      'topic_id': topicId,
-      'sender_id': deviceId,
-      'sender_name': myName,
-      ...data,
-    });
+  Future<Map<String, dynamic>> _insertRow(Map<String, dynamic> data) async {
+    Future<Map<String, dynamic>> go(Map<String, dynamic> d) => sb
+        .from('messages')
+        .insert({
+          'room': room,
+          'topic_id': topicId,
+          'sender_id': deviceId,
+          'sender_name': myName,
+          ...d,
+        })
+        .select()
+        .single();
+    try {
+      return await go(data);
+    } on PostgrestException catch (e) {
+      // Si aún no se ha añadido la columna size_bytes en Supabase, se envía sin ella
+      if (data.containsKey('size_bytes') && e.message.contains('size_bytes')) {
+        return await go(Map.of(data)..remove('size_bytes'));
+      }
+      rethrow;
+    }
   }
 
   void _toggleSelect(String id) =>
@@ -765,75 +1350,76 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!didPop) setState(selected.clear);
       },
       child: Scaffold(
-      backgroundColor: const Color(0xFF0B141A),
-      appBar: selected.isNotEmpty
-          ? AppBar(
-              leading: IconButton(
-                icon: const Icon(Icons.close),
-                onPressed: () => setState(selected.clear),
-              ),
-              title: Text(
-                  '${selected.length} seleccionado${selected.length == 1 ? '' : 's'}'),
-              actions: [
-                IconButton(
-                  tooltip: 'Seleccionar todo',
-                  icon: const Icon(Icons.select_all),
-                  onPressed: () => setState(() {
-                    selected
-                      ..clear()
-                      ..addAll(msgs.map((m) => m['id'] as String));
-                  }),
+        backgroundColor: const Color(0xFF0B141A),
+        appBar: selected.isNotEmpty
+            ? AppBar(
+                leading: IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(selected.clear),
                 ),
-                IconButton(
-                  tooltip: 'Borrar',
-                  icon: const Icon(Icons.delete),
-                  onPressed: _deleteSelected,
-                ),
-              ],
-            )
-          : AppBar(
-              title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
-              actions: [
-                PopupMenuButton<String>(
-                  onSelected: (v) {
-                    if (v == 'all') _deleteAll();
-                    if (v == 'topic') _deleteThisTopic();
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'all', child: Text('Borrar todos los mensajes')),
-                    PopupMenuItem(value: 'topic', child: Text('Borrar este tema')),
-                  ],
-                ),
-              ],
-            ),
-      body: Column(
-        children: [
-          Expanded(
-            child: msgs.isEmpty
-                ? const Center(child: Text('Manda el primer audio 🎤'))
-                : ListView.builder(
-                    // reverse: el final de la lista (lo más nuevo) queda abajo
-                    reverse: true,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-                    itemCount: msgs.length,
-                    itemBuilder: (c, i) {
-                      final m = msgs[msgs.length - 1 - i];
-                      final id = m['id'] as String;
-                      return Bubble(
-                        key: ValueKey(id),
-                        m: m,
-                        selecting: selected.isNotEmpty,
-                        selected: selected.contains(id),
-                        onToggle: () => _toggleSelect(id),
-                      );
-                    },
+                title: Text(
+                    '${selected.length} seleccionado${selected.length == 1 ? '' : 's'}'),
+                actions: [
+                  IconButton(
+                    tooltip: 'Seleccionar todo',
+                    icon: const Icon(Icons.select_all),
+                    onPressed: () => setState(() {
+                      selected
+                        ..clear()
+                        ..addAll(msgs.map((m) => m['id'] as String));
+                    }),
                   ),
-          ),
-          if (sending) const LinearProgressIndicator(),
-          _inputBar(),
-        ],
+                  IconButton(
+                    tooltip: 'Borrar',
+                    icon: const Icon(Icons.delete),
+                    onPressed: _deleteSelected,
+                  ),
+                ],
+              )
+            : AppBar(
+                title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
+                actions: [
+                  PopupMenuButton<String>(
+                    onSelected: (v) {
+                      if (v == 'all') _deleteAll();
+                      if (v == 'topic') _deleteThisTopic();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                          value: 'all', child: Text('Borrar todos los mensajes')),
+                      PopupMenuItem(value: 'topic', child: Text('Borrar este tema')),
+                    ],
+                  ),
+                ],
+              ),
+        body: Column(
+          children: [
+            Expanded(
+              child: msgs.isEmpty
+                  ? const Center(child: Text('Manda el primer audio 🎤'))
+                  : ListView.builder(
+                      // reverse: el final de la lista (lo más nuevo) queda abajo
+                      reverse: true,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                      itemCount: msgs.length,
+                      itemBuilder: (c, i) {
+                        final m = msgs[msgs.length - 1 - i];
+                        final id = m['id'] as String;
+                        return Bubble(
+                          key: ValueKey(id),
+                          m: m,
+                          selecting: selected.isNotEmpty,
+                          selected: selected.contains(id),
+                          onToggle: () => _toggleSelect(id),
+                        );
+                      },
+                    ),
+            ),
+            if (sending) const LinearProgressIndicator(),
+            _inputBar(),
+          ],
+        ),
       ),
-    ),
     );
   }
 }
@@ -868,14 +1454,20 @@ class _BubbleState extends State<Bubble> {
   String get id => widget.m['id'] as String;
   bool get mine => widget.m['sender_id'] == deviceId;
 
+  void _tick() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
     dur = Duration(milliseconds: (widget.m['duration_ms'] as int?) ?? 0);
+    localTick.addListener(_tick);
   }
 
   @override
   void dispose() {
+    localTick.removeListener(_tick);
     for (final s in subs) {
       s.cancel();
     }
@@ -884,6 +1476,13 @@ class _BubbleState extends State<Bubble> {
   }
 
   Future<void> _toggle() async {
+    final f = await localFile(id);
+    final hasLocal = await f.exists();
+    final url = widget.m['audio_url'] as String?;
+    if (!hasLocal && url == null) {
+      if (mounted) snack(context, 'Este audio caducó y no está guardado en este móvil');
+      return;
+    }
     markHeard([id]);
     setState(() {});
     if (player == null) {
@@ -910,7 +1509,8 @@ class _BubbleState extends State<Bubble> {
     } else if (p.state == PlayerState.paused) {
       await p.resume();
     } else {
-      await p.play(UrlSource(widget.m['audio_url'] as String));
+      // Se reproduce el archivo del móvil si existe; si no, desde internet
+      await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
       await p.setPlaybackRate(speed);
     }
   }
@@ -925,11 +1525,11 @@ class _BubbleState extends State<Bubble> {
   Widget build(BuildContext context) {
     final m = widget.m;
     final t = DateTime.parse(m['created_at'] as String).toLocal();
-    final time =
-        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    final time = '${p2(t.hour)}:${p2(t.minute)}';
     final screenW = MediaQuery.of(context).size.width;
     final maxMs = max(dur.inMilliseconds, 1).toDouble();
     final unheard = isAudio && !mine && !isHeard(id);
+    final expired = isAudio && m['audio_url'] == null && !localIds.contains(id);
 
     // El audio es más ancho cuanto más dura (entre 200 px y el 72 % de la pantalla)
     final minW = 200.0;
@@ -955,87 +1555,106 @@ class _BubbleState extends State<Bubble> {
         child: AbsorbPointer(
           absorbing: widget.selecting,
           child: Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: EdgeInsets.only(
-          top: 3,
-          bottom: 3,
-          left: mine ? 48 : 0,
-          right: mine ? 0 : 48,
-        ),
-        padding: const EdgeInsets.fromLTRB(8, 6, 10, 4),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: radius,
-          border: unheard
-              ? Border.all(color: Colors.redAccent.withValues(alpha: 0.7), width: 1.2)
-              : null,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (isAudio)
-              SizedBox(
-                width: audioW,
-                child: Row(
-                  children: [
-                    if (unheard)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 2),
-                        child: Icon(Icons.error, color: Colors.redAccent, size: 20),
-                      ),
-                    IconButton(
-                      onPressed: _toggle,
-                      icon: Icon(playing ? Icons.pause_circle : Icons.play_circle),
-                      iconSize: 36,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                    ),
-                    Expanded(
-                      child: SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: 3,
-                          thumbShape:
-                              const RoundSliderThumbShape(enabledThumbRadius: 6),
-                          overlayShape:
-                              const RoundSliderOverlayShape(overlayRadius: 12),
-                        ),
-                        child: Slider(
-                          value: pos.inMilliseconds.toDouble().clamp(0, maxMs),
-                          max: maxMs,
-                          onChanged: (v) =>
-                              player?.seek(Duration(milliseconds: v.round())),
-                        ),
-                      ),
-                    ),
-                    InkWell(
-                      onTap: _cycleSpeed,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                        child: Text(
-                          '${speed == speed.roundToDouble() ? speed.toInt() : speed}x',
-                          style: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: screenW * 0.72),
-                child: Text('${m['body'] ?? ''}', style: const TextStyle(fontSize: 16)),
+            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              margin: EdgeInsets.only(
+                top: 3,
+                bottom: 3,
+                left: mine ? 48 : 0,
+                right: mine ? 0 : 48,
               ),
-            Text(
-              isAudio ? '${fmt(dur.inSeconds)} · $time' : time,
-              style: const TextStyle(fontSize: 11, color: Colors.white60),
+              padding: const EdgeInsets.fromLTRB(8, 6, 10, 4),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: radius,
+                border: unheard
+                    ? Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.7), width: 1.2)
+                    : null,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (expired)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.timer_off_outlined, size: 18, color: Colors.white60),
+                          SizedBox(width: 6),
+                          Text('Audio caducado',
+                              style: TextStyle(color: Colors.white60)),
+                        ],
+                      ),
+                    )
+                  else if (isAudio)
+                    SizedBox(
+                      width: audioW,
+                      child: Row(
+                        children: [
+                          if (unheard)
+                            const Padding(
+                              padding: EdgeInsets.only(right: 2),
+                              child: Icon(Icons.error,
+                                  color: Colors.redAccent, size: 20),
+                            ),
+                          IconButton(
+                            onPressed: _toggle,
+                            icon: Icon(
+                                playing ? Icons.pause_circle : Icons.play_circle),
+                            iconSize: 36,
+                            padding: EdgeInsets.zero,
+                            constraints:
+                                const BoxConstraints(minWidth: 40, minHeight: 40),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 3,
+                                thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 6),
+                                overlayShape: const RoundSliderOverlayShape(
+                                    overlayRadius: 12),
+                              ),
+                              child: Slider(
+                                value: pos.inMilliseconds.toDouble().clamp(0, maxMs),
+                                max: maxMs,
+                                onChanged: (v) => player
+                                    ?.seek(Duration(milliseconds: v.round())),
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: _cycleSpeed,
+                            borderRadius: BorderRadius.circular(12),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 4),
+                              child: Text(
+                                '${speed == speed.roundToDouble() ? speed.toInt() : speed}x',
+                                style: const TextStyle(
+                                    fontSize: 13, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: screenW * 0.72),
+                      child: Text('${m['body'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
+                    ),
+                  Text(
+                    isAudio ? '${fmt(dur.inSeconds)} · $time' : time,
+                    style: const TextStyle(fontSize: 11, color: Colors.white60),
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
-      ),
           ),
         ),
       ),
