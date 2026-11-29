@@ -58,6 +58,16 @@ drop policy if exists "peticiones abiertas" on audio_requests;
 create policy "peticiones abiertas" on audio_requests
   for all to anon using (true) with check (true);
 
+-- Tabla para mantener el proyecto despierto (la rellena GitHub cada día)
+create table if not exists keepalive (
+  id int primary key,
+  pinged_at timestamptz not null default now()
+);
+alter table keepalive enable row level security;
+drop policy if exists "keepalive abierto" on keepalive;
+create policy "keepalive abierto" on keepalive
+  for all to anon using (true) with check (true);
+
 create index if not exists messages_room_idx on messages (room, created_at);
 create index if not exists messages_topic_idx on messages (topic_id, created_at);
 

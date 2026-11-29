@@ -106,6 +106,7 @@ String get deviceId {
 String p2(int n) => n.toString().padLeft(2, '0');
 String fmt(int s) => '${s ~/ 60}:${p2(s % 60)}';
 String fmtBytes(num b) {
+  if (b < 1024) return '${b.round()} B';
   if (b >= 1073741824) return '${(b / 1073741824).toStringAsFixed(2)} GB';
   if (b >= 1048576) return '${(b / 1048576).toStringAsFixed(0)} MB';
   return '${(b / 1024).toStringAsFixed(0)} KB';
@@ -654,10 +655,9 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> messages = [];
   final seen = <String>{};
   bool firstLoad = true;
-  int retention = _defaultRetention; // días en el servidor (compartido)
-  bool settingsLoaded = false;
+  final int retention = _defaultRetention; // días fijos en el servidor
   bool cleaning = false;
-  StreamSubscription? subT, subM, subS, subR;
+  StreamSubscription? subT, subM, subR;
   Timer? cleanTimer;
   final _promptedReq = <String>{}; // peticiones ya mostradas en esta sesión
   final _fulfilling = <String>{};
@@ -681,27 +681,6 @@ class _HomeScreenState extends State<HomeScreen> {
         .eq('room', room)
         .order('created_at', ascending: true)
         .listen(_onMessages);
-    subS = sb
-        .from('room_settings')
-        .stream(primaryKey: ['room'])
-        .eq('room', room)
-        .listen((rows) {
-      if (!mounted) return;
-      setState(() {
-        if (rows.isNotEmpty) {
-          retention =
-              ((rows.first['retention_days'] as num?)?.toInt() ?? _defaultRetention)
-                  .clamp(10, 30)
-                  .toInt();
-        }
-        settingsLoaded = true;
-      });
-      _maybeCleanup();
-    }, onError: (_) {
-      // La tabla de ajustes aún no existe: se usan los 20 días por defecto
-      settingsLoaded = true;
-      _maybeCleanup();
-    });
     subR = sb
         .from('audio_requests')
         .stream(primaryKey: ['id'])
@@ -933,7 +912,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _maybeCleanup() async {
-    if (cleaning || firstLoad || !settingsLoaded) return;
+    if (cleaning || firstLoad) return;
     cleaning = true;
     try {
       final n = await cleanupExpired(messages, retention);
@@ -949,7 +928,6 @@ class _HomeScreenState extends State<HomeScreen> {
     cleanTimer?.cancel();
     subT?.cancel();
     subM?.cancel();
-    subS?.cancel();
     subR?.cancel();
     super.dispose();
   }
@@ -1177,9 +1155,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  double days = _defaultRetention.toDouble();
-  bool loaded = false;
-  String? settingsError;
   int localCount = 0;
   int localBytes = 0;
   bool busy = false;
@@ -1188,21 +1163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadSettings();
     _loadLocal();
-  }
-
-  Future<void> _loadSettings() async {
-    try {
-      final r = await sb.from('room_settings').select().eq('room', room).maybeSingle();
-      days = ((r?['retention_days'] as num?)?.toDouble() ?? _defaultRetention.toDouble())
-          .clamp(10, 30)
-          .toDouble();
-    } catch (_) {
-      settingsError = 'Falta actualizar Supabase (SQL de actualización) para poder '
-          'cambiar los días entre los dos.';
-    }
-    if (mounted) setState(() => loaded = true);
   }
 
   Future<void> _loadLocal() async {
@@ -1219,22 +1180,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         localCount = n;
         localBytes = b;
       });
-    }
-  }
-
-  Future<void> _saveDays(double v) async {
-    try {
-      await sb.from('room_settings').upsert({
-        'room': room,
-        'retention_days': v.round(),
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      });
-      if (mounted) {
-        snack(context,
-            'Guardado: los audios se borrarán del servidor a los ${v.round()} días (para los dos)');
-      }
-    } catch (e) {
-      if (mounted) snack(context, 'No se pudo guardar: $e');
     }
   }
 
@@ -1325,41 +1270,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Text(busyText),
             ),
           ],
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: Text('Borrado automático en el servidor',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-            child: Text(
-              'Los audios se guardan en vuestros móviles. En el servidor se borran '
-              'pasados estos días, y el cambio vale para los dos.',
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
-            ),
-          ),
-          if (!loaded)
-            const Padding(padding: EdgeInsets.all(16), child: LinearProgressIndicator())
-          else ...[
-            Slider(
-              min: 10,
-              max: 30,
-              divisions: 20,
-              value: days,
-              label: '${days.round()} días',
-              onChanged: settingsError == null ? (v) => setState(() => days = v) : null,
-              onChangeEnd: settingsError == null ? _saveDays : null,
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Text(
-                settingsError ?? '${days.round()} días (de 10 a 30)',
-                style: TextStyle(
-                    color: settingsError == null ? null : Colors.orangeAccent),
-              ),
-            ),
-          ],
-          const Divider(height: 32),
           ListTile(
             leading: const Icon(Icons.phone_android),
             title: const Text('Guardado en este móvil'),
@@ -2080,10 +1990,11 @@ class _BubbleState extends State<Bubble> {
     final waitingReq = expired && waitingIds().contains(id);
     final unavailReq = expired && !waitingReq && unavailableIds().contains(id);
 
-    // El audio es más ancho cuanto más dura (entre 200 px y el 72 % de la pantalla)
-    final minW = 200.0;
-    final maxW = max(minW, screenW * 0.72);
-    final audioW = minW + (maxW - minW) * (min(dur.inSeconds, 90) / 90);
+    // Todos los audios miden lo mismo, dure lo que dure
+    final audioW = min(screenW * 0.7, 290.0);
+    final sizeLabel = isAudio
+        ? fmtBytes(audioBytes(m))
+        : fmtBytes(utf8.encode('${m['body'] ?? ''}').length);
 
     final bg = mine ? kMine : kOther;
     final radius = BorderRadius.only(
@@ -2221,7 +2132,9 @@ class _BubbleState extends State<Bubble> {
                           style: const TextStyle(fontSize: 16)),
                     ),
                   Text(
-                    isAudio ? '${fmt(dur.inSeconds)} · $time' : time,
+                    isAudio
+                        ? '${fmt(dur.inSeconds)} · $sizeLabel · $time'
+                        : '$sizeLabel · $time',
                     style: const TextStyle(fontSize: 11, color: Colors.white60),
                   ),
                 ],

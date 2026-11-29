@@ -1,0 +1,25 @@
+name: Mantener Supabase despierto
+
+# Cada día escribe una fila en una tabla aparte (no aparece en el chat)
+# para que Supabase no pause el proyecto por inactividad.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Escribir en la base de datos
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          URL=$(echo "$SUPABASE_URL" | sed -E 's#^(https?://[^/]+).*#\1#')
+          curl --fail-with-body -sS -X POST "$URL/rest/v1/keepalive?on_conflict=id" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: resolution=merge-duplicates,return=minimal" \
+            -d "{\"id\":1,\"pinged_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+          echo "OK: $(date -u)"
