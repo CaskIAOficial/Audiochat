@@ -34,11 +34,18 @@ jobs:
       - name: Ajustar Android
         run: python3 .github/patch_android.py
 
+      # Misma firma en todas las versiones: así Android permite actualizar encima
+      - name: Firma fija
+        run: |
+          mkdir -p ~/.android
+          cp .github/debug.keystore ~/.android/debug.keystore
+
       - run: flutter pub get
 
       - name: Compilar APK
         run: >
           flutter build apk --release
+          --dart-define=BUILD_NUMBER=${{ github.run_number }}
           --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
           --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 

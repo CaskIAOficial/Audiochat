@@ -13,8 +13,15 @@ perms = """    <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 """
+queries = """    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+    </queries>
+"""
 if "android.permission.RECORD_AUDIO" not in text:
-    text = text.replace("<application", perms + "    <application", 1)
+    text = text.replace("<application", perms + queries + "    <application", 1)
 text = re.sub(r'android:label="[^"]*"', 'android:label="Audios"', text, count=1)
 manifest.write_text(text, encoding="utf-8")
 

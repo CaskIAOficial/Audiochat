@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -9,13 +10,18 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const _supabaseKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+const _buildNumber = int.fromEnvironment('BUILD_NUMBER', defaultValue: 0);
+const _releasesApi =
+    'https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest';
 
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
+Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
 
 SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
@@ -32,6 +38,22 @@ String get deviceId {
 String fmt(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 int createdMs(Map<String, dynamic> m) =>
     DateTime.parse(m['created_at'] as String).millisecondsSinceEpoch;
+
+/// Ordena del más antiguo al más nuevo.
+List<Map<String, dynamic>> sorted(List<Map<String, dynamic>> d) =>
+    [...d]..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
+
+bool isHeard(String id) => _heard.contains(id);
+void markHeard(Iterable<String> ids) {
+  final before = _heard.length;
+  _heard.addAll(ids);
+  if (_heard.length != before) {
+    var list = _heard.toList();
+    if (list.length > 3000) list = list.sublist(list.length - 3000);
+    prefs.setStringList('heard', list);
+  }
+}
+
 void snack(BuildContext c, String s) =>
     ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(s)));
 
@@ -51,9 +73,64 @@ Future<void> notify(String title, String body) {
   );
 }
 
+/// Busca una versión nueva en GitHub Releases y ofrece descargarla.
+Future<void> checkUpdate(BuildContext context) async {
+  snack(context, 'Buscando actualización…');
+  try {
+    final client = HttpClient();
+    final req = await client.getUrl(Uri.parse(_releasesApi));
+    req.headers.set('Accept', 'application/vnd.github+json');
+    final res = await req.close();
+    final body = await res.transform(utf8.decoder).join();
+    client.close();
+    if (!context.mounted) return;
+    if (res.statusCode != 200) {
+      snack(context,
+          'No pude consultar actualizaciones (código ${res.statusCode}). ¿El repositorio es público?');
+      return;
+    }
+    final j = jsonDecode(body) as Map<String, dynamic>;
+    final latest =
+        int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    if (latest <= _buildNumber) {
+      snack(context, 'Ya tienes la última versión (v$_buildNumber)');
+      return;
+    }
+    final assets = (j['assets'] as List).cast<Map<String, dynamic>>();
+    final apk = assets.where((a) => (a['name'] as String).endsWith('.apk'));
+    if (apk.isEmpty) {
+      snack(context, 'Hay versión nueva pero aún no tiene APK');
+      return;
+    }
+    final url = apk.first['browser_download_url'] as String;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Nueva versión v$latest'),
+        content: Text('Tienes la v$_buildNumber. Se descargará el APK y '
+            'solo tendrás que abrirlo para instalar.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Ahora no')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Descargar')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    }
+  } catch (e) {
+    if (context.mounted) snack(context, 'Error al buscar actualización: $e');
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
+  _heard = (prefs.getStringList('heard') ?? []).toSet();
   // Limpia la URL por si se copió con algo extra (/rest/v1/, barra final, espacios)
   final u = Uri.parse(_supabaseUrl.trim());
   final cleanUrl = u.host.isEmpty ? _supabaseUrl.trim() : '${u.scheme}://${u.host}';
@@ -190,20 +267,21 @@ class _HomeScreenState extends State<HomeScreen> {
         .from('topics')
         .stream(primaryKey: ['id'])
         .eq('room', room)
-        .order('created_at')
+        .order('created_at', ascending: true)
         .listen((d) {
-      if (mounted) setState(() => topics = d);
+      if (mounted) setState(() => topics = sorted(d));
     });
     subM = sb
         .from('messages')
         .stream(primaryKey: ['id'])
         .eq('room', room)
-        .order('created_at')
+        .order('created_at', ascending: true)
         .listen(_onMessages);
   }
 
-  void _onMessages(List<Map<String, dynamic>> data) {
+  void _onMessages(List<Map<String, dynamic>> raw) {
     if (!mounted) return;
+    final data = sorted(raw);
     if (!firstLoad) {
       for (final m in data.where((m) => !seen.contains(m['id']))) {
         if (m['sender_id'] != deviceId && m['topic_id'] != openTopicId) {
@@ -215,6 +293,10 @@ class _HomeScreenState extends State<HomeScreen> {
           );
         }
       }
+    } else if (!prefs.containsKey('heard')) {
+      // Primera vez con esta versión: lo que ya había se da por visto
+      markHeard(data.map((m) => m['id'] as String));
+      prefs.setStringList('heard', _heard.toList());
     }
     seen.addAll(data.map((m) => m['id'] as String));
     firstLoad = false;
@@ -295,14 +377,20 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           PopupMenuButton<String>(
             onSelected: (v) async {
-              if (v == 'out') {
+              if (v == 'update') {
+                checkUpdate(context);
+              } else if (v == 'out') {
                 await prefs.remove('room');
                 await prefs.remove('name');
                 widget.onLogout();
               }
             },
             itemBuilder: (_) => [
-              PopupMenuItem(enabled: false, child: Text('Código: $room')),
+              PopupMenuItem(
+                  enabled: false,
+                  child: Text('Código: $room · versión $_buildNumber')),
+              const PopupMenuItem(
+                  value: 'update', child: Text('Buscar actualización')),
               const PopupMenuItem(
                   value: 'out', child: Text('Cambiar código / nombre')),
             ],
@@ -326,9 +414,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 final t = topics[i];
                 final id = t['id'] as String;
                 final msgs = messages.where((m) => m['topic_id'] == id).toList();
-                final lastRead = prefs.getInt('read_$id') ?? 0;
                 final unread = msgs
-                    .where((m) => m['sender_id'] != deviceId && createdMs(m) > lastRead)
+                    .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
                     .length;
                 final last = msgs.isEmpty ? null : msgs.last;
                 final preview = last == null
@@ -372,7 +459,7 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  List<Map<String, dynamic>> msgs = [];
+  List<Map<String, dynamic>> msgs = []; // de más antiguo a más nuevo
   final textC = TextEditingController();
   final rec = AudioRecorder();
   StreamSubscription? sub;
@@ -391,11 +478,13 @@ class _ChatScreenState extends State<ChatScreen> {
         .from('messages')
         .stream(primaryKey: ['id'])
         .eq('topic_id', topicId)
-        .order('created_at')
+        .order('created_at', ascending: true)
         .listen((d) {
       if (!mounted) return;
-      setState(() => msgs = d);
-      if (d.isNotEmpty) prefs.setInt('read_$topicId', createdMs(d.last));
+      final s = sorted(d);
+      // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
+      markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
+      setState(() => msgs = s);
     });
   }
 
@@ -540,6 +629,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFF0B141A),
       appBar: AppBar(
         title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
       ),
@@ -549,8 +639,9 @@ class _ChatScreenState extends State<ChatScreen> {
             child: msgs.isEmpty
                 ? const Center(child: Text('Manda el primer audio 🎤'))
                 : ListView.builder(
+                    // reverse: el final de la lista (lo más nuevo) queda abajo
                     reverse: true,
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
                     itemCount: msgs.length,
                     itemBuilder: (c, i) {
                       final m = msgs[msgs.length - 1 - i];
@@ -584,6 +675,8 @@ class _BubbleState extends State<Bubble> {
   double speed = prefs.getDouble('speed') ?? 1.0;
 
   bool get isAudio => widget.m['kind'] == 'audio';
+  String get id => widget.m['id'] as String;
+  bool get mine => widget.m['sender_id'] == deviceId;
 
   @override
   void initState() {
@@ -601,6 +694,8 @@ class _BubbleState extends State<Bubble> {
   }
 
   Future<void> _toggle() async {
+    markHeard([id]);
+    setState(() {});
     if (player == null) {
       final p = AudioPlayer();
       player = p;
@@ -639,35 +734,57 @@ class _BubbleState extends State<Bubble> {
   @override
   Widget build(BuildContext context) {
     final m = widget.m;
-    final mine = m['sender_id'] == deviceId;
     final t = DateTime.parse(m['created_at'] as String).toLocal();
     final time =
         '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-    final cs = Theme.of(context).colorScheme;
+    final screenW = MediaQuery.of(context).size.width;
     final maxMs = max(dur.inMilliseconds, 1).toDouble();
+    final unheard = isAudio && !mine && !isHeard(id);
+
+    // El audio es más ancho cuanto más dura (entre 200 px y el 72 % de la pantalla)
+    final minW = 200.0;
+    final maxW = max(minW, screenW * 0.72);
+    final audioW = minW + (maxW - minW) * (min(dur.inSeconds, 90) / 90);
+
+    final bg = mine ? const Color(0xFF005C4B) : const Color(0xFF202C33);
+    final radius = BorderRadius.only(
+      topLeft: Radius.circular(mine ? 14 : 3),
+      topRight: Radius.circular(mine ? 3 : 14),
+      bottomLeft: const Radius.circular(14),
+      bottomRight: const Radius.circular(14),
+    );
 
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 3),
-        padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+        margin: EdgeInsets.only(
+          top: 3,
+          bottom: 3,
+          left: mine ? 48 : 0,
+          right: mine ? 0 : 48,
+        ),
+        padding: const EdgeInsets.fromLTRB(8, 6, 10, 4),
         decoration: BoxDecoration(
-          color: mine ? cs.primaryContainer : cs.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(14),
+          color: bg,
+          borderRadius: radius,
+          border: unheard
+              ? Border.all(color: Colors.redAccent.withValues(alpha: 0.7), width: 1.2)
+              : null,
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.end,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (!mine)
-              Text('${m['sender_name']}',
-                  style: TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.bold, color: cs.primary)),
             if (isAudio)
               SizedBox(
-                width: 250,
+                width: audioW,
                 child: Row(
                   children: [
+                    if (unheard)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 2),
+                        child: Icon(Icons.error, color: Colors.redAccent, size: 20),
+                      ),
                     IconButton(
                       onPressed: _toggle,
                       icon: Icon(playing ? Icons.pause_circle : Icons.play_circle),
@@ -676,35 +793,45 @@ class _BubbleState extends State<Bubble> {
                       constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                     ),
                     Expanded(
-                      child: Slider(
-                        value: pos.inMilliseconds.toDouble().clamp(0, maxMs),
-                        max: maxMs,
-                        onChanged: (v) =>
-                            player?.seek(Duration(milliseconds: v.round())),
+                      child: SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 3,
+                          thumbShape:
+                              const RoundSliderThumbShape(enabledThumbRadius: 6),
+                          overlayShape:
+                              const RoundSliderOverlayShape(overlayRadius: 12),
+                        ),
+                        child: Slider(
+                          value: pos.inMilliseconds.toDouble().clamp(0, maxMs),
+                          max: maxMs,
+                          onChanged: (v) =>
+                              player?.seek(Duration(milliseconds: v.round())),
+                        ),
                       ),
                     ),
-                    TextButton(
-                      onPressed: _cycleSpeed,
-                      style: TextButton.styleFrom(
-                          minimumSize: const Size(44, 32),
-                          padding: EdgeInsets.zero),
-                      child: Text('${speed == speed.roundToDouble() ? speed.toInt() : speed}x'),
+                    InkWell(
+                      onTap: _cycleSpeed,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        child: Text(
+                          '${speed == speed.roundToDouble() ? speed.toInt() : speed}x',
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                      ),
                     ),
                   ],
                 ),
               )
             else
               ConstrainedBox(
-                constraints: BoxConstraints(
-                    maxWidth: MediaQuery.of(context).size.width * 0.75),
-                child: Text('${m['body'] ?? ''}'),
+                constraints: BoxConstraints(maxWidth: screenW * 0.72),
+                child: Text('${m['body'] ?? ''}', style: const TextStyle(fontSize: 16)),
               ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                isAudio ? '${fmt(dur.inSeconds)} · $time' : time,
-                style: const TextStyle(fontSize: 11, color: Colors.white60),
-              ),
+            Text(
+              isAudio ? '${fmt(dur.inSeconds)} · $time' : time,
+              style: const TextStyle(fontSize: 11, color: Colors.white60),
             ),
           ],
         ),
