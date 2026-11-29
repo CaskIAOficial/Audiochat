@@ -1,131 +1,65 @@
-"""Ajusta el proyecto Android generado por `flutter create` para esta app."""
-import os
-import pathlib
-import re
-import sys
+name: Compilar APK
 
-root = pathlib.Path("android/app")
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-# 1) Permisos y nombre de la app
-manifest = root / "src/main/AndroidManifest.xml"
-text = manifest.read_text(encoding="utf-8")
-perms = """    <uses-permission android:name="android.permission.INTERNET"/>
-    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-"""
-queries = """    <queries>
-        <intent>
-            <action android:name="android.intent.action.VIEW"/>
-            <data android:scheme="https"/>
-        </intent>
-    </queries>
-"""
-if "android.permission.RECORD_AUDIO" not in text:
-    text = text.replace("<application", perms + queries + "    <application", 1)
-text = re.sub(r'android:label="[^"]*"', 'android:label="Audios"', text, count=1)
-manifest.write_text(text, encoding="utf-8")
+permissions:
+  contents: write
 
-# 2) Gradle (Kotlin DSL o Groovy según la versión de Flutter)
-kts = root / "build.gradle.kts"
-groovy = root / "build.gradle"
-if kts.exists():
-    g, is_kts = kts, True
-elif groovy.exists():
-    g, is_kts = groovy, False
-else:
-    sys.exit("No encuentro build.gradle(.kts) en android/app")
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-s = g.read_text(encoding="utf-8")
-s = s.replace("flutter.minSdkVersion", "23")  # el micrófono necesita API 23+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-if is_kts:
-    if "isCoreLibraryDesugaringEnabled" not in s:
-        s = re.sub(r"(compileOptions\s*\{)", r"\1\n        isCoreLibraryDesugaringEnabled = true", s, count=1)
-        s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
-else:
-    if "coreLibraryDesugaringEnabled" not in s:
-        s = re.sub(r"(compileOptions\s*\{)", r"\1\n        coreLibraryDesugaringEnabled true", s, count=1)
-        s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
 
-g.write_text(s, encoding="utf-8")
-print("Android ajustado:", g)
+      # Genera la carpeta android/ (no hace falta subirla al repositorio)
+      - name: Crear proyecto Android
+        run: |
+          flutter create --platforms=android --project-name audio_chat --org com.amigos .
+          rm -rf test
 
-# 3) Desactiva las comprobaciones "lint vital" de todos los módulos: en un plugin
-#    (file_selector_android) la herramienta se rompe por dentro y tumba la compilación.
-top_kts = pathlib.Path("android/build.gradle.kts")
-top_groovy = pathlib.Path("android/build.gradle")
-lint_kts = """
-allprojects {
-    tasks.configureEach {
-        if (name.contains("lintVital", ignoreCase = true)) {
-            enabled = false
-        }
-    }
-}
-"""
-lint_groovy = """
-allprojects {
-    tasks.configureEach { t ->
-        if (t.name.toLowerCase().contains('lintvital')) {
-            t.enabled = false
-        }
-    }
-}
-"""
-if top_kts.exists():
-    top_kts.write_text(top_kts.read_text(encoding="utf-8") + lint_kts, encoding="utf-8")
-    print("Lint vital desactivado en", top_kts)
-elif top_groovy.exists():
-    top_groovy.write_text(top_groovy.read_text(encoding="utf-8") + lint_groovy, encoding="utf-8")
-    print("Lint vital desactivado en", top_groovy)
-else:
-    sys.exit("No encuentro android/build.gradle(.kts)")
+      # Añade permisos (micrófono, internet, notificaciones) y ajustes de Gradle
+      - name: Ajustar Android
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: python3 .github/patch_android.py
 
-# 4) Firebase (notificaciones push): google-services.json + plugin de Google Services
-gs_json = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
-if not gs_json:
-    sys.exit("Falta el secret GOOGLE_SERVICES_JSON (variable de entorno vacia)")
-(root / "google-services.json").write_text(gs_json, encoding="utf-8")
-print("google-services.json creado")
+      # Misma firma en todas las versiones: así Android permite actualizar encima
+      - name: Firma fija
+        run: |
+          mkdir -p ~/.android
+          cp .github/debug.keystore ~/.android/debug.keystore
 
-GS_ID = "com.google.gms.google-services"
-GS_VERSION = "4.4.2"
+      - run: flutter pub get
 
-# 4a) Declarar el plugin en settings.gradle(.kts)
-st_kts = pathlib.Path("android/settings.gradle.kts")
-st_groovy = pathlib.Path("android/settings.gradle")
-st = st_kts if st_kts.exists() else st_groovy
-if not st.exists():
-    sys.exit("No encuentro android/settings.gradle(.kts)")
-t = st.read_text(encoding="utf-8")
-if GS_ID not in t:
-    if st.suffix == ".kts":
-        decl = f'id("{GS_ID}") version "{GS_VERSION}" apply false'
-    else:
-        decl = f'id "{GS_ID}" version "{GS_VERSION}" apply false'
-    t2 = re.sub(
-        r'([ \t]*)(id\s*\(?\s*"com\.android\.application"\s*\)?\s*version\s*"[^"]+"\s*apply\s*false)',
-        lambda m: m.group(0) + "\n" + m.group(1) + decl,
-        t,
-        count=1,
-    )
-    if t2 == t:
-        sys.exit("No encuentro el plugin com.android.application en " + str(st))
-    st.write_text(t2, encoding="utf-8")
-    print("Plugin Google Services declarado en", st)
+      - name: Compilar APK
+        run: >
+          flutter build apk --release
+          --dart-define=BUILD_NUMBER=${{ github.run_number }}
+          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
+          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
-# 4b) Aplicar el plugin en android/app/build.gradle(.kts)
-s = g.read_text(encoding="utf-8")
-if GS_ID not in s:
-    plug = f'id("{GS_ID}")' if is_kts else f'id "{GS_ID}"'
-    s2 = re.sub(
-        r'([ \t]*)(id\s*\(?\s*"com\.android\.application"\s*\)?)',
-        lambda m: m.group(0) + "\n" + m.group(1) + plug,
-        s,
-        count=1,
-    )
-    if s2 == s:
-        sys.exit("No encuentro el plugin com.android.application en " + str(g))
-    g.write_text(s2, encoding="utf-8")
-    print("Plugin Google Services aplicado en", g)
+      - name: Guardar APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: audiochat-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publicar en Releases (descarga directa desde el móvil)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: AudioChat v${{ github.run_number }}
+          files: build/app/outputs/flutter-apk/app-release.apk
