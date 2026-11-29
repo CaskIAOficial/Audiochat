@@ -582,7 +582,16 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     final dir = await getTemporaryDirectory();
     final path = '${dir.path}/${DateTime.now().millisecondsSinceEpoch}.m4a';
-    await rec.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: path);
+    // Calidad de voz: mono y 48 kbps (~0,35 MB por minuto)
+    await rec.start(
+      const RecordConfig(
+        encoder: AudioEncoder.aacLc,
+        bitRate: 48000,
+        sampleRate: 22050,
+        numChannels: 1,
+      ),
+      path: path,
+    );
     secs = 0;
     timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => secs++);
