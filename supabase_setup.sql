@@ -36,6 +36,9 @@ drop policy if exists "settings abiertos" on room_settings;
 create policy "settings abiertos" on room_settings
   for all to anon using (true) with check (true);
 
+-- Mensajes marcados como MUY IMPORTANTES
+alter table messages add column if not exists important boolean not null default false;
+
 -- Fecha en la que se volvió a subir un audio caducado
 alter table messages add column if not exists reuploaded_at timestamptz;
 

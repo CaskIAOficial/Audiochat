@@ -225,6 +225,101 @@ Widget swatchRow(
   );
 }
 
+// ───────────────────────── Lo importante ─────────────────────────
+
+const _impStaleHours = 12; // horas sin escuchar el tema Importante
+const _impManyUnheard = 3; // audios sin escuchar a partir de los que se avisa fuerte
+
+/// El tema "Importante" tiene siempre el mismo id en los dos móviles,
+/// así no se crean dos aunque lo abran a la vez.
+String importantTopicId(String room) {
+  int fnv(String s, int seed) {
+    var h = seed;
+    for (final u in s.codeUnits) {
+      h ^= u;
+      h = (h * 0x100000001b3) & 0x7fffffffffffffff;
+    }
+    return h;
+  }
+
+  final hex = fnv('importante:$room', 0x1234567890abcdef).toRadixString(16).padLeft(16, '0') +
+      fnv('importante#$room', 0x0fedcba098765432).toRadixString(16).padLeft(16, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-4${hex.substring(13, 16)}-'
+      '8${hex.substring(17, 20)}-${hex.substring(20, 32)}';
+}
+
+bool isImportantTopic(Map<String, dynamic> t) =>
+    t['id'] == importantTopicId(room) ||
+    '${t['name']}'.trim().toLowerCase() == 'importante';
+
+/// Nivel de aviso de un tema: 0 nada, 1 con "!", 2 con "!" parpadeando en rojo.
+(int, String) topicAlert(Map<String, dynamic> topic, List<Map<String, dynamic>> msgs) {
+  final unheard =
+      msgs.where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String)).toList();
+  if (unheard.any((m) => m['important'] == true)) {
+    return (2, '❗ Mensaje MUY IMPORTANTE sin escuchar');
+  }
+  if (!isImportantTopic(topic) || unheard.isEmpty) return (0, '');
+  final oldest = unheard.map(createdMs).reduce(min);
+  final hours = (DateTime.now().millisecondsSinceEpoch - oldest) / 3600000;
+  final h = hours.floor();
+  final since = h >= 24 ? '${h ~/ 24} d' : '$h h';
+  final text = '${unheard.length} sin escuchar · desde hace $since';
+  final strong = unheard.length >= _impManyUnheard || hours >= _impStaleHours;
+  return (strong ? 2 : 1, text);
+}
+
+/// Hace parpadear lo que dibuje [builder] (t va de 0 a 1 y vuelve).
+class Blink extends StatefulWidget {
+  final bool active;
+  final Widget Function(BuildContext, double) builder;
+  const Blink({super.key, required this.active, required this.builder});
+  @override
+  State<Blink> createState() => _BlinkState();
+}
+
+class _BlinkState extends State<Blink> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 700),
+  );
+
+  void _sync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.active) {
+        if (!_c.isAnimating) _c.repeat(reverse: true);
+      } else {
+        _c.stop();
+      }
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(Blink old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: _c,
+        builder: (c, _) => widget.builder(c, widget.active ? _c.value : 0.0),
+      );
+}
+
 /// Pantalla de carga mientras llegan los temas.
 class _Splash extends StatefulWidget {
   const _Splash();
@@ -842,6 +937,9 @@ class _HomeScreenState extends State<HomeScreen> {
   final _fulfilling = <String>{};
   bool _reqBusy = false;
   bool _reqDirty = false;
+  bool _seededImportant = false;
+  final _impSeen = <String>{}; // mensajes importantes ya avisados
+  Timer? remindTimer;
 
   @override
   void initState() {
@@ -857,6 +955,7 @@ class _HomeScreenState extends State<HomeScreen> {
           topics = sorted(d);
           topicsLoaded = true;
         });
+        _ensureImportant();
       }
     });
     // Si no hay conexión, no se queda cargando para siempre
@@ -880,6 +979,46 @@ class _HomeScreenState extends State<HomeScreen> {
       // La tabla de peticiones aún no existe: la app funciona igual sin ella
     });
     cleanTimer = Timer.periodic(const Duration(hours: 3), (_) => _maybeCleanup());
+    remindTimer = Timer.periodic(const Duration(minutes: 30), (_) => _remindImportant());
+  }
+
+  // ── Tema Importante ──
+
+  /// Crea el tema "Importante" si aún no existe (el mismo id en los dos móviles).
+  Future<void> _ensureImportant() async {
+    if (_seededImportant || !topicsLoaded) return;
+    if (topics.any(isImportantTopic)) {
+      _seededImportant = true;
+      return;
+    }
+    _seededImportant = true;
+    try {
+      await sb.from('topics').upsert(
+        {
+          'id': importantTopicId(room),
+          'room': room,
+          'name': 'Importante',
+          'emoji': '❗',
+        },
+        onConflict: 'id',
+        ignoreDuplicates: true,
+      );
+    } catch (_) {
+      _seededImportant = false;
+    }
+  }
+
+  /// Aviso si llevas mucho sin escuchar el tema Importante (como máximo cada 6 h).
+  void _remindImportant() {
+    final imp = topics.where(isImportantTopic).toList();
+    if (imp.isEmpty) return;
+    final msgs = messages.where((m) => m['topic_id'] == imp.first['id']).toList();
+    final (level, text) = topicAlert(imp.first, msgs);
+    if (level < 2) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
+    prefs.setInt('imp_remind', now);
+    notify('❗ Tema Importante', text);
   }
 
   // ── Peticiones de audios entre los dos móviles ──
@@ -1089,8 +1228,30 @@ class _HomeScreenState extends State<HomeScreen> {
       markHeard(data.map((m) => m['id'] as String));
       prefs.setStringList('heard', _heard.toList());
     }
+    // Avisos de mensajes marcados como MUY IMPORTANTES por tu amigo
+    if (firstLoad) {
+      _impSeen.addAll(
+          data.where((m) => m['important'] == true).map((m) => m['id'] as String));
+    } else {
+      for (final m in data) {
+        final mid = m['id'] as String;
+        if (m['important'] == true &&
+            m['sender_id'] != deviceId &&
+            !_impSeen.contains(mid)) {
+          _impSeen.add(mid);
+          if (m['topic_id'] != openTopicId) {
+            notify(
+              '❗ MUY IMPORTANTE · ${m['sender_name']}',
+              m['kind'] == 'audio' ? '🎤 Audio muy importante' : '${m['body'] ?? ''}',
+            );
+          }
+        }
+      }
+    }
     seen.addAll(data.map((m) => m['id'] as String));
+    final wasFirst = firstLoad;
     firstLoad = false;
+    if (wasFirst) Future.microtask(_remindImportant);
     setState(() => messages = data);
     for (final m in data) {
       enqueueDownload(m); // guarda el audio en el móvil
@@ -1114,6 +1275,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     cleanTimer?.cancel();
+    remindTimer?.cancel();
     subT?.cancel();
     subM?.cancel();
     subR?.cancel();
@@ -1126,6 +1288,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _deleteTopic(Map<String, dynamic> t, List<Map<String, dynamic>> msgs) async {
+    if (isImportantTopic(t)) {
+      snack(context, 'El tema Importante no se puede borrar');
+      return;
+    }
     final ok = await confirm(
       context,
       'Borrar tema',
@@ -1268,6 +1434,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _home(BuildContext context) {
+    // El tema Importante siempre va el primero
+    final shown = [
+      ...topics.where(isImportantTopic),
+      ...topics.where((t) => !isImportantTopic(t)),
+    ];
     return Scaffold(
       key: const ValueKey('home'),
       appBar: AppBar(
@@ -1297,10 +1468,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             )
           : ListView.separated(
-              itemCount: topics.length,
+              itemCount: shown.length,
               separatorBuilder: (_, __) => const Divider(height: 1),
               itemBuilder: (c, i) {
-                final t = topics[i];
+                final t = shown[i];
                 final id = t['id'] as String;
                 final msgs = messages.where((m) => m['topic_id'] == id).toList();
                 final unread = msgs
@@ -1311,25 +1482,52 @@ class _HomeScreenState extends State<HomeScreen> {
                     ? 'Sin mensajes todavía'
                     : '${last['sender_id'] == deviceId ? 'Tú' : last['sender_name']}: '
                         '${last['kind'] == 'audio' ? '🎤 Audio' : last['body'] ?? ''}';
-                return ListTile(
-                  leading: CircleAvatar(
-                    child: Text('${t['emoji']}', style: const TextStyle(fontSize: 20)),
+                final (level, alertText) = topicAlert(t, msgs);
+                final avatar = CircleAvatar(
+                  child: Text('${t['emoji']}', style: const TextStyle(fontSize: 20)),
+                );
+                return Blink(
+                  active: level >= 2,
+                  builder: (context, bt) => Container(
+                    color: Color.lerp(
+                        Colors.transparent, Colors.redAccent.withValues(alpha: 0.38), bt),
+                    child: ListTile(
+                      leading: level >= 1
+                          ? Badge(
+                              label: const Text('!'),
+                              backgroundColor: Colors.redAccent,
+                              child: avatar,
+                            )
+                          : avatar,
+                      title: Text(
+                        '${t['name']}',
+                        style: level >= 1
+                            ? const TextStyle(fontWeight: FontWeight.bold)
+                            : null,
+                      ),
+                      subtitle: level >= 1
+                          ? Text(alertText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.redAccent))
+                          : Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      trailing: unread > 0
+                          ? Badge(
+                              label: Text('$unread'),
+                              backgroundColor: level >= 1 ? Colors.redAccent : kAccent)
+                          : null,
+                      onLongPress: () => _deleteTopic(t, msgs),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => ChatScreen(topic: t)),
+                      ).then((r) {
+                        if (!mounted) return;
+                        setState(() {
+                          if (r is String) _forgetTopic(r); // se borró dentro del chat
+                        });
+                      }),
+                    ),
                   ),
-                  title: Text('${t['name']}'),
-                  subtitle: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  trailing: unread > 0
-                      ? Badge(label: Text('$unread'), backgroundColor: kAccent)
-                      : null,
-                  onLongPress: () => _deleteTopic(t, msgs),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => ChatScreen(topic: t)),
-                  ).then((r) {
-                    if (!mounted) return;
-                    setState(() {
-                      if (r is String) _forgetTopic(r); // se borró dentro del chat
-                    });
-                  }),
                 );
               },
             ),
@@ -1656,6 +1854,8 @@ class _ChatScreenState extends State<ChatScreen> {
   final textC = TextEditingController();
   final rec = AudioRecorder();
   final selected = <String>{}; // ids de mensajes seleccionados para borrar
+  final _scroll = ScrollController();
+  int? _startOverride; // desde qué mensaje se muestra la lista (null = los últimos 300)
   StreamSubscription? sub;
   Timer? timer;
   bool recording = false;
@@ -1687,6 +1887,7 @@ class _ChatScreenState extends State<ChatScreen> {
     openTopicId = null;
     sub?.cancel();
     timer?.cancel();
+    _scroll.dispose();
     rec.dispose();
     textC.dispose();
     super.dispose();
@@ -1824,7 +2025,62 @@ class _ChatScreenState extends State<ChatScreen> {
     if (ok) await _doDelete(List.of(msgs));
   }
 
+  // ── Muy importante / primer audio sin escuchar ──
+
+  Future<void> _toggleImportant() async {
+    final mine = msgs
+        .where((m) => selected.contains(m['id']) && m['sender_id'] == deviceId)
+        .toList();
+    if (mine.isEmpty) {
+      snack(context, 'Solo puedes marcar como importantes tus propios mensajes');
+      return;
+    }
+    final makeImp = !mine.every((m) => m['important'] == true);
+    try {
+      await sb
+          .from('messages')
+          .update({'important': makeImp}).inFilter('id', mine.map((m) => m['id'] as String).toList());
+      if (!mounted) return;
+      setState(() {
+        for (final m in mine) {
+          m['important'] = makeImp;
+        }
+        selected.clear();
+      });
+      snack(
+        context,
+        makeImp
+            ? 'Marcado como MUY IMPORTANTE: a tu amigo le saldrá en rojo y parpadeando'
+            : 'Ya no está marcado como importante',
+      );
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo marcar (¿ejecutaste el SQL nuevo?): $e');
+    }
+  }
+
+  int _firstUnheardIndex() => msgs.indexWhere(
+      (m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String));
+
+  /// Va al audio más antiguo que no has escuchado, para seguir desde ahí.
+  Future<void> _goFirstUnheard() async {
+    final idx = _firstUnheardIndex();
+    if (idx < 0) {
+      snack(context, 'No tienes audios sin escuchar en este tema 🎉');
+      return;
+    }
+    setState(() => _startOverride = max(0, idx - 2));
+    for (var i = 0; i < 5; i++) {
+      await Future.delayed(const Duration(milliseconds: 80));
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    }
+  }
+
   Future<void> _deleteThisTopic() async {
+    if (isImportantTopic(widget.topic)) {
+      snack(context, 'El tema Importante no se puede borrar');
+      return;
+    }
     final ok = await confirm(context, 'Borrar tema',
         '¿Borrar "${widget.topic['name']}" con todos sus mensajes, para los dos? No se puede deshacer.');
     if (!ok) return;
@@ -2147,6 +2403,14 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Para no cargar miles de mensajes de golpe se muestran los últimos 300
+    final start = (_startOverride ?? max(0, msgs.length - 300)).clamp(0, msgs.length).toInt();
+    final view = msgs.sublist(start);
+    final unheardList = msgs
+        .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+        .toList();
+    final unheardCount = unheardList.length;
+    final anyImpUnheard = unheardList.any((m) => m['important'] == true);
     return PopScope(
       canPop: selected.isEmpty,
       onPopInvokedWithResult: (didPop, _) {
@@ -2173,6 +2437,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     }),
                   ),
                   IconButton(
+                    tooltip: 'Marcar como MUY importante',
+                    icon: const Icon(Icons.priority_high, color: Colors.redAccent),
+                    onPressed: _toggleImportant,
+                  ),
+                  IconButton(
                     tooltip: 'Borrar',
                     icon: const Icon(Icons.delete),
                     onPressed: _deleteSelected,
@@ -2188,11 +2457,15 @@ class _ChatScreenState extends State<ChatScreen> {
                   PopupMenuButton<String>(
                     onSelected: (v) {
                       if (v == 'bg') _pickBackground();
+                      if (v == 'first') _goFirstUnheard();
                       if (v == 'recover') _askAudios(null);
                       if (v == 'all') _deleteAll();
                       if (v == 'topic') _deleteThisTopic();
                     },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(
+                          value: 'first',
+                          child: Text('Ir al primer audio sin escuchar')),
                       PopupMenuItem(value: 'bg', child: Text('Personalizar chat')),
                       PopupMenuItem(
                           value: 'recover', child: Text('Recuperar audios caducados')),
@@ -2210,23 +2483,61 @@ class _ChatScreenState extends State<ChatScreen> {
             Expanded(
               child: msgs.isEmpty
                   ? const Center(child: Text('Manda el primer audio 🎤'))
-                  : ListView.builder(
-                      // reverse: el final de la lista (lo más nuevo) queda abajo
-                      reverse: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-                      itemCount: msgs.length,
-                      itemBuilder: (c, i) {
-                        final m = msgs[msgs.length - 1 - i];
-                        final id = m['id'] as String;
-                        return Bubble(
-                          key: ValueKey(id),
-                          m: m,
-                          selecting: selected.isNotEmpty,
-                          selected: selected.contains(id),
-                          onToggle: () => _toggleSelect(id),
-                          onRequest: () => _askAudios(id),
-                        );
-                      },
+                  : Stack(
+                      children: [
+                        ListView.builder(
+                          // reverse: el final de la lista (lo más nuevo) queda abajo
+                          reverse: true,
+                          controller: _scroll,
+                          padding: EdgeInsets.fromLTRB(
+                              8, unheardCount > 0 ? 52 : 12, 8, 12),
+                          itemCount: view.length + (start > 0 ? 1 : 0),
+                          itemBuilder: (c, i) {
+                            if (i == view.length) {
+                              return Center(
+                                child: TextButton(
+                                  onPressed: () => setState(() => _startOverride = 0),
+                                  child: Text('Ver $start mensajes anteriores'),
+                                ),
+                              );
+                            }
+                            final m = view[view.length - 1 - i];
+                            final id = m['id'] as String;
+                            return Bubble(
+                              key: ValueKey(id),
+                              m: m,
+                              selecting: selected.isNotEmpty,
+                              selected: selected.contains(id),
+                              onToggle: () => _toggleSelect(id),
+                              onRequest: () => _askAudios(id),
+                            );
+                          },
+                        ),
+                        if (unheardCount > 0)
+                          Positioned(
+                            top: 8,
+                            left: 0,
+                            right: 0,
+                            child: Center(
+                              child: Blink(
+                                active: anyImpUnheard,
+                                builder: (context, bt) => ActionChip(
+                                  backgroundColor: Color.lerp(
+                                      kBarDark, Colors.redAccent, anyImpUnheard ? bt : 0),
+                                  avatar: Icon(
+                                    anyImpUnheard
+                                        ? Icons.priority_high
+                                        : Icons.keyboard_double_arrow_up,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                      '$unheardCount sin escuchar · ir al primero'),
+                                  onPressed: _goFirstUnheard,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
             ),
             if (sending) const LinearProgressIndicator(),
@@ -2348,6 +2659,8 @@ class _BubbleState extends State<Bubble> {
     final screenW = MediaQuery.of(context).size.width;
     final maxMs = max(dur.inMilliseconds, 1).toDouble();
     final unheard = isAudio && !mine && !isHeard(id);
+    final imp = m['important'] == true;
+    final blinkNow = imp && isAudio && !mine && !isHeard(id);
     final expired = isAudio && m['audio_url'] == null && !localIds.contains(id);
     final waitingReq = expired && waitingIds().contains(id);
     final unavailReq = expired && !waitingReq && unavailableIds().contains(id);
@@ -2378,7 +2691,9 @@ class _BubbleState extends State<Bubble> {
           absorbing: widget.selecting,
           child: Align(
             alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
+            child: Blink(
+              active: blinkNow,
+              builder: (context, bt) => Container(
               margin: EdgeInsets.only(
                 top: 3,
                 bottom: 3,
@@ -2389,15 +2704,40 @@ class _BubbleState extends State<Bubble> {
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: radius,
-                border: unheard
+                border: imp
                     ? Border.all(
-                        color: Colors.redAccent.withValues(alpha: 0.7), width: 1.2)
-                    : null,
+                        color: blinkNow
+                            ? Color.lerp(
+                                Colors.redAccent.withValues(alpha: 0.25), Colors.redAccent, bt)!
+                            : Colors.redAccent,
+                        width: 2)
+                    : unheard
+                        ? Border.all(
+                            color: Colors.redAccent.withValues(alpha: 0.7), width: 1.2)
+                        : null,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (imp)
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: EdgeInsets.only(left: 2, bottom: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.priority_high, color: Colors.redAccent, size: 16),
+                            Text('MUY IMPORTANTE',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.redAccent)),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (expired)
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: screenW * 0.68),
@@ -2447,6 +2787,9 @@ class _BubbleState extends State<Bubble> {
                             ),
                           IconButton(
                             onPressed: _toggle,
+                            color: blinkNow
+                                ? Color.lerp(Colors.white, Colors.redAccent, bt)
+                                : null,
                             icon: Icon(
                                 playing ? Icons.pause_circle : Icons.play_circle),
                             iconSize: 36,
@@ -2501,6 +2844,7 @@ class _BubbleState extends State<Bubble> {
                   ),
                 ],
               ),
+            ),
             ),
           ),
         ),
