@@ -57,6 +57,57 @@ void markHeard(Iterable<String> ids) {
 void snack(BuildContext c, String s) =>
     ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(s)));
 
+Future<bool> confirm(BuildContext c, String title, String text) async {
+  final r = await showDialog<bool>(
+    context: c,
+    builder: (d) => AlertDialog(
+      title: Text(title),
+      content: Text(text),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('Cancelar')),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+          onPressed: () => Navigator.pop(d, true),
+          child: const Text('Borrar'),
+        ),
+      ],
+    ),
+  );
+  return r == true;
+}
+
+List<String> _audioPaths(List<Map<String, dynamic>> list) => list
+    .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
+    .map((m) => (m['audio_url'] as String).split('/audios/').last)
+    .toList();
+
+Future<void> _removeFiles(List<String> paths) async {
+  if (paths.isEmpty) return;
+  try {
+    await sb.storage.from('audios').remove(paths);
+  } catch (_) {}
+}
+
+/// Borra mensajes (para los dos) y sus archivos de audio.
+Future<void> deleteMessages(List<Map<String, dynamic>> list) async {
+  final ids = list.map((m) => m['id'] as String).toList();
+  for (var i = 0; i < ids.length; i += 50) {
+    await sb
+        .from('messages')
+        .delete()
+        .inFilter('id', ids.sublist(i, min(i + 50, ids.length)));
+  }
+  await _removeFiles(_audioPaths(list));
+}
+
+/// Borra un tema entero con todos sus mensajes.
+Future<void> deleteTopic(String topicId, List<Map<String, dynamic>> topicMsgs) async {
+  await sb.from('topics').delete().eq('id', topicId);
+  await _removeFiles(_audioPaths(topicMsgs));
+}
+
 Future<void> notify(String title, String body) {
   return notifier.show(
     DateTime.now().millisecondsSinceEpoch ~/ 1000 % 100000,
@@ -310,6 +361,27 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  void _forgetTopic(String id) {
+    topics.removeWhere((t) => t['id'] == id);
+    messages.removeWhere((m) => m['topic_id'] == id);
+  }
+
+  Future<void> _deleteTopic(Map<String, dynamic> t, List<Map<String, dynamic>> msgs) async {
+    final ok = await confirm(
+      context,
+      'Borrar tema',
+      '¿Borrar "${t['name']}" con sus ${msgs.length} mensajes, para los dos? '
+          'No se puede deshacer.',
+    );
+    if (!ok) return;
+    try {
+      await deleteTopic(t['id'] as String, msgs);
+      if (mounted) setState(() => _forgetTopic(t['id'] as String));
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo borrar el tema: $e');
+    }
+  }
+
   Future<void> _newTopic() async {
     final nameC = TextEditingController();
     final emojiC = TextEditingController(text: '💬');
@@ -431,11 +503,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   trailing: unread > 0
                       ? Badge(label: Text('$unread'), backgroundColor: Colors.teal)
                       : null,
+                  onLongPress: () => _deleteTopic(t, msgs),
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => ChatScreen(topic: t)),
-                  ).then((_) {
-                    if (mounted) setState(() {});
+                  ).then((r) {
+                    if (!mounted) return;
+                    setState(() {
+                      if (r is String) _forgetTopic(r); // se borró dentro del chat
+                    });
                   }),
                 );
               },
@@ -462,6 +538,7 @@ class _ChatScreenState extends State<ChatScreen> {
   List<Map<String, dynamic>> msgs = []; // de más antiguo a más nuevo
   final textC = TextEditingController();
   final rec = AudioRecorder();
+  final selected = <String>{}; // ids de mensajes seleccionados para borrar
   StreamSubscription? sub;
   Timer? timer;
   bool recording = false;
@@ -571,6 +648,51 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  void _toggleSelect(String id) =>
+      setState(() => selected.remove(id) ? null : selected.add(id));
+
+  Future<void> _doDelete(List<Map<String, dynamic>> list) async {
+    try {
+      await deleteMessages(list);
+      final ids = list.map((m) => m['id']).toSet();
+      if (mounted) {
+        setState(() {
+          msgs.removeWhere((m) => ids.contains(m['id']));
+          selected.clear();
+        });
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo borrar: $e');
+    }
+  }
+
+  Future<void> _deleteSelected() async {
+    final list = msgs.where((m) => selected.contains(m['id'])).toList();
+    if (list.isEmpty) return;
+    final ok = await confirm(context, 'Borrar mensajes',
+        '¿Borrar ${list.length} mensaje(s) para los dos? No se puede deshacer.');
+    if (ok) await _doDelete(list);
+  }
+
+  Future<void> _deleteAll() async {
+    if (msgs.isEmpty) return;
+    final ok = await confirm(context, 'Borrar todos los mensajes',
+        '¿Borrar los ${msgs.length} mensajes de este tema para los dos? No se puede deshacer.');
+    if (ok) await _doDelete(List.of(msgs));
+  }
+
+  Future<void> _deleteThisTopic() async {
+    final ok = await confirm(context, 'Borrar tema',
+        '¿Borrar "${widget.topic['name']}" con todos sus mensajes, para los dos? No se puede deshacer.');
+    if (!ok) return;
+    try {
+      await deleteTopic(topicId, msgs);
+      if (mounted) Navigator.pop(context, topicId);
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo borrar el tema: $e');
+    }
+  }
+
   Widget _inputBar() {
     return SafeArea(
       child: Padding(
@@ -628,11 +750,53 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return PopScope(
+      canPop: selected.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(selected.clear);
+      },
+      child: Scaffold(
       backgroundColor: const Color(0xFF0B141A),
-      appBar: AppBar(
-        title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
-      ),
+      appBar: selected.isNotEmpty
+          ? AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(selected.clear),
+              ),
+              title: Text(
+                  '${selected.length} seleccionado${selected.length == 1 ? '' : 's'}'),
+              actions: [
+                IconButton(
+                  tooltip: 'Seleccionar todo',
+                  icon: const Icon(Icons.select_all),
+                  onPressed: () => setState(() {
+                    selected
+                      ..clear()
+                      ..addAll(msgs.map((m) => m['id'] as String));
+                  }),
+                ),
+                IconButton(
+                  tooltip: 'Borrar',
+                  icon: const Icon(Icons.delete),
+                  onPressed: _deleteSelected,
+                ),
+              ],
+            )
+          : AppBar(
+              title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
+              actions: [
+                PopupMenuButton<String>(
+                  onSelected: (v) {
+                    if (v == 'all') _deleteAll();
+                    if (v == 'topic') _deleteThisTopic();
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'all', child: Text('Borrar todos los mensajes')),
+                    PopupMenuItem(value: 'topic', child: Text('Borrar este tema')),
+                  ],
+                ),
+              ],
+            ),
       body: Column(
         children: [
           Expanded(
@@ -645,7 +809,14 @@ class _ChatScreenState extends State<ChatScreen> {
                     itemCount: msgs.length,
                     itemBuilder: (c, i) {
                       final m = msgs[msgs.length - 1 - i];
-                      return Bubble(key: ValueKey(m['id']), m: m);
+                      final id = m['id'] as String;
+                      return Bubble(
+                        key: ValueKey(id),
+                        m: m,
+                        selecting: selected.isNotEmpty,
+                        selected: selected.contains(id),
+                        onToggle: () => _toggleSelect(id),
+                      );
                     },
                   ),
           ),
@@ -653,6 +824,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _inputBar(),
         ],
       ),
+    ),
     );
   }
 }
@@ -661,7 +833,16 @@ class _ChatScreenState extends State<ChatScreen> {
 
 class Bubble extends StatefulWidget {
   final Map<String, dynamic> m;
-  const Bubble({super.key, required this.m});
+  final bool selecting; // hay mensajes seleccionados (modo borrar)
+  final bool selected; // este mensaje está seleccionado
+  final VoidCallback onToggle;
+  const Bubble({
+    super.key,
+    required this.m,
+    required this.selecting,
+    required this.selected,
+    required this.onToggle,
+  });
   @override
   State<Bubble> createState() => _BubbleState();
 }
@@ -754,7 +935,17 @@ class _BubbleState extends State<Bubble> {
       bottomRight: const Radius.circular(14),
     );
 
-    return Align(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: widget.onToggle,
+      onTap: widget.selecting ? widget.onToggle : null,
+      child: Container(
+        color: widget.selected
+            ? Colors.teal.withValues(alpha: 0.28)
+            : Colors.transparent,
+        child: AbsorbPointer(
+          absorbing: widget.selecting,
+          child: Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: EdgeInsets.only(
@@ -834,6 +1025,9 @@ class _BubbleState extends State<Bubble> {
               style: const TextStyle(fontSize: 11, color: Colors.white60),
             ),
           ],
+        ),
+      ),
+          ),
         ),
       ),
     );

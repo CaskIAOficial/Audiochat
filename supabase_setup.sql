@@ -58,6 +58,10 @@ drop policy if exists "subir audios" on storage.objects;
 create policy "subir audios" on storage.objects
   for insert to anon with check (bucket_id = 'audios');
 
+drop policy if exists "borrar audios" on storage.objects;
+create policy "borrar audios" on storage.objects
+  for delete to anon using (bucket_id = 'audios');
+
 drop policy if exists "leer audios" on storage.objects;
 create policy "leer audios" on storage.objects
   for select to anon using (bucket_id = 'audios');
