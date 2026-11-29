@@ -6,7 +6,7 @@ import 'dart:math';
 import 'package:archive/archive_io.dart' show ZipFileEncoder, extractFileToDisk;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cross_file/cross_file.dart';
-import 'package:file_selector/file_selector.dart' show openFile;
+import 'package:file_selector/file_selector.dart' show openFile, XTypeGroup;
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
@@ -23,6 +23,67 @@ const _releasesApi =
     'https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest';
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
+const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
+
+// Colores de la app (morado oscuro)
+const kSeed = Color(0xFF7B3FE4);
+const kAccent = Color(0xFF9B6DFF);
+const kBgDark = Color(0xFF130B1F); // fondo general
+const kBarDark = Color(0xFF1F1233); // barras superiores
+const kChatBg = Color(0xFF160D26); // fondo del chat por defecto
+const kMine = Color(0xFF5A2D9C); // burbuja mía
+const kOther = Color(0xFF2C2142); // burbuja del otro
+
+// Fondos de chat disponibles (solo se guardan en este móvil)
+const _bgPresets = <(String, List<Color>)>[
+  ('Morado oscuro', [Color(0xFF160D26)]),
+  ('Negro', [Color(0xFF000000)]),
+  ('Noche', [Color(0xFF0B0F1A)]),
+  ('Violeta', [Color(0xFF1B0F2E), Color(0xFF3A1D63)]),
+  ('Ciruela', [Color(0xFF2A0F2E), Color(0xFF551C4F)]),
+  ('Medianoche', [Color(0xFF0F172A), Color(0xFF312E81)]),
+  ('Océano', [Color(0xFF061B2B), Color(0xFF0F4C5C)]),
+  ('Bosque', [Color(0xFF0B1F14), Color(0xFF14532D)]),
+  ('Atardecer', [Color(0xFF1E1B4B), Color(0xFF7A2E5A), Color(0xFF2B0F1E)]),
+];
+
+BoxDecoration presetDecoration(int i) {
+  final cs = _bgPresets[i].$2;
+  if (cs.length == 1) return BoxDecoration(color: cs.first);
+  return BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: cs,
+    ),
+  );
+}
+
+/// Fondo del chat de un tema (cada tema y cada persona tiene el suyo).
+BoxDecoration chatBgDecoration(String topicId) {
+  final v = prefs.getString('bg_$topicId');
+  if (v != null) {
+    if (v.startsWith('preset:')) {
+      final i = int.tryParse(v.substring(7));
+      if (i != null && i >= 0 && i < _bgPresets.length) return presetDecoration(i);
+    } else if (v.startsWith('img:')) {
+      final f = File(v.substring(4));
+      if (f.existsSync()) {
+        final dim = prefs.getDouble('bgdim_$topicId') ?? 0.35;
+        return BoxDecoration(
+          color: kChatBg,
+          image: DecorationImage(
+            image: ResizeImage(FileImage(f), width: 1080),
+            fit: BoxFit.cover,
+            colorFilter:
+                ColorFilter.mode(Colors.black.withValues(alpha: dim), BlendMode.darken),
+          ),
+        );
+      }
+    }
+  }
+  return const BoxDecoration(color: kChatBg);
+}
 
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
@@ -57,6 +118,39 @@ int createdMs(Map<String, dynamic> m) =>
 int audioBytes(Map<String, dynamic> m) =>
     (m['size_bytes'] as num?)?.toInt() ??
     (((m['duration_ms'] as num?) ?? 0) * 6).toInt();
+
+/// Cuándo se quita el audio del servidor: [days] días después de enviarse,
+/// o 7 días después de volver a subirse si se pidió de nuevo.
+int expireMs(Map<String, dynamic> m, int days) {
+  final re = m['reuploaded_at'];
+  if (re != null) {
+    return DateTime.parse(re as String).millisecondsSinceEpoch +
+        _reuploadDays * 86400000;
+  }
+  return createdMs(m) + days * 86400000;
+}
+
+// ───────────────────────── Peticiones de audios ─────────────────────────
+
+/// Peticiones de la sala ("reenvíame estos audios"), siempre actualizadas.
+final requestsNotifier = ValueNotifier<List<Map<String, dynamic>>>([]);
+
+List<String> _idList(dynamic v) => ((v as List?) ?? const []).cast<String>();
+
+/// Audios que yo he pedido y aún no han sido subidos.
+Set<String> waitingIds() => {
+      for (final r in requestsNotifier.value)
+        if (r['requester_id'] == deviceId &&
+            (r['status'] == 'pending' || r['status'] == 'accepted'))
+          ..._idList(r['message_ids']),
+    };
+
+/// Audios que pedí y el otro ya no tenía.
+Set<String> unavailableIds() => {
+      for (final r in requestsNotifier.value)
+        if (r['requester_id'] == deviceId && r['status'] == 'done')
+          ..._idList(r['unavailable_ids']),
+    };
 
 /// Ordena del más antiguo al más nuevo.
 List<Map<String, dynamic>> sorted(List<Map<String, dynamic>> d) =>
@@ -189,12 +283,12 @@ Future<bool> _urlAlive(String url) async {
 /// Quita del servidor los audios con más de [days] días, pero solo los que
 /// este móvil ya tiene guardados. El mensaje se queda; solo caduca el audio.
 Future<int> cleanupExpired(List<Map<String, dynamic>> data, int days) async {
-  final limit = DateTime.now().subtract(Duration(days: days)).millisecondsSinceEpoch;
+  final now = DateTime.now().millisecondsSinceEpoch;
   final old = data
       .where((m) =>
           m['kind'] == 'audio' &&
           m['audio_url'] != null &&
-          createdMs(m) < limit &&
+          expireMs(m, days) < now &&
           localIds.contains(m['id']))
       .toList();
   if (old.isEmpty) return 0;
@@ -429,8 +523,16 @@ class _AppState extends State<App> {
       title: 'Audios',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorSchemeSeed: Colors.teal,
-        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: kSeed,
+          brightness: Brightness.dark,
+        ),
+        scaffoldBackgroundColor: kBgDark,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: kBarDark,
+          foregroundColor: Colors.white,
+          scrolledUnderElevation: 0,
+        ),
         useMaterial3: true,
       ),
       home: logged
@@ -555,8 +657,12 @@ class _HomeScreenState extends State<HomeScreen> {
   int retention = _defaultRetention; // días en el servidor (compartido)
   bool settingsLoaded = false;
   bool cleaning = false;
-  StreamSubscription? subT, subM, subS;
+  StreamSubscription? subT, subM, subS, subR;
   Timer? cleanTimer;
+  final _promptedReq = <String>{}; // peticiones ya mostradas en esta sesión
+  final _fulfilling = <String>{};
+  bool _reqBusy = false;
+  bool _reqDirty = false;
 
   @override
   void initState() {
@@ -596,7 +702,205 @@ class _HomeScreenState extends State<HomeScreen> {
       settingsLoaded = true;
       _maybeCleanup();
     });
+    subR = sb
+        .from('audio_requests')
+        .stream(primaryKey: ['id'])
+        .eq('room', room)
+        .listen((rows) {
+      requestsNotifier.value = rows;
+      _processRequests();
+    }, onError: (_) {
+      // La tabla de peticiones aún no existe: la app funciona igual sin ella
+    });
     cleanTimer = Timer.periodic(const Duration(hours: 3), (_) => _maybeCleanup());
+  }
+
+  // ── Peticiones de audios entre los dos móviles ──
+
+  Future<void> _processRequests() async {
+    if (!mounted) return;
+    if (_reqBusy || firstLoad) {
+      _reqDirty = true;
+      return;
+    }
+    _reqBusy = true;
+    try {
+      do {
+        _reqDirty = false;
+        final rows = sorted(requestsNotifier.value);
+        // 1) Peticiones que me hace mi amigo
+        for (final r in rows) {
+          if (!mounted) return;
+          final rid = r['id'] as String;
+          if (r['requester_id'] == deviceId) continue;
+          if (r['status'] == 'pending' && !_promptedReq.contains(rid)) {
+            _promptedReq.add(rid);
+            if (await _askSend(r)) {
+              await _fulfill(r);
+            } else {
+              await sb.from('audio_requests').update({
+                'status': 'declined',
+                'updated_at': DateTime.now().toUtc().toIso8601String(),
+              }).eq('id', rid);
+            }
+          } else if (r['status'] == 'accepted' &&
+              !_fulfilling.contains(rid) &&
+              !_promptedReq.contains(rid)) {
+            // Había aceptado y la app se cerró a medias: se reanuda sola
+            _promptedReq.add(rid);
+            await _fulfill(r);
+          }
+        }
+        // 2) Respuestas a las peticiones que hice yo
+        final seen = (prefs.getStringList('req_seen') ?? []).toSet();
+        for (final r in rows) {
+          if (!mounted) return;
+          final rid = r['id'] as String;
+          if (r['requester_id'] != deviceId || seen.contains(rid)) continue;
+          final st = r['status'];
+          if (st != 'declined' && st != 'done') continue;
+          seen.add(rid);
+          await prefs.setStringList('req_seen', seen.toList());
+          await _showAnswer(r);
+        }
+      } while (_reqDirty && mounted);
+    } catch (_) {
+    } finally {
+      _reqBusy = false;
+    }
+  }
+
+  Future<bool> _askSend(Map<String, dynamic> r) async {
+    final n = _idList(r['message_ids']).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        title: Text('${r['requester_name']} te pide audios'),
+        content: Text(
+          'Quiere que le vuelvas a enviar $n audio${n == 1 ? '' : 's'} que ya no '
+          'están en el servidor. Se subirán en su mismo sitio del chat y estarán '
+          '$_reuploadDays días para que los descargue.',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Rechazar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true), child: const Text('Enviar')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _fulfill(Map<String, dynamic> r) async {
+    final rid = r['id'] as String;
+    _fulfilling.add(rid);
+    try {
+      if (r['status'] == 'pending') {
+        await sb.from('audio_requests').update({
+          'status': 'accepted',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', rid);
+      }
+      if (mounted) snack(context, 'Subiendo audios para ${r['requester_name']}…');
+      final unavailable = <String>[];
+      var sent = 0;
+      for (final mid in _idList(r['message_ids'])) {
+        final found = messages.where((m) => m['id'] == mid);
+        if (found.isEmpty) {
+          unavailable.add(mid); // el mensaje ya no existe
+          continue;
+        }
+        final m = found.first;
+        if (m['audio_url'] != null) {
+          sent++; // ya estaba en el servidor
+          continue;
+        }
+        final f = await localFile(mid);
+        if (!localIds.contains(mid) || !await f.exists()) {
+          unavailable.add(mid); // yo tampoco lo tengo
+          continue;
+        }
+        final path =
+            '${m['topic_id']}/re_${DateTime.now().microsecondsSinceEpoch}_$mid.m4a';
+        await sb.storage.from('audios').upload(
+              path,
+              f,
+              fileOptions: const FileOptions(contentType: 'audio/mp4'),
+            );
+        final url = sb.storage.from('audios').getPublicUrl(path);
+        final upd = {
+          'audio_url': url,
+          'reuploaded_at': DateTime.now().toUtc().toIso8601String(),
+          'size_bytes': await f.length(),
+        };
+        try {
+          await sb.from('messages').update(upd).eq('id', mid);
+        } on PostgrestException catch (e) {
+          if (!e.message.contains('size_bytes')) rethrow;
+          await sb.from('messages').update(Map.of(upd)..remove('size_bytes')).eq('id', mid);
+        }
+        sent++;
+      }
+      await sb.from('audio_requests').update({
+        'status': 'done',
+        'unavailable_ids': unavailable,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', rid);
+      if (mounted) {
+        snack(context,
+            'Enviados $sent audio${sent == 1 ? '' : 's'}${unavailable.isEmpty ? '' : ' · ${unavailable.length} no los tenías'}');
+      }
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'No se pudieron subir los audios (¿ejecutaste el SQL nuevo?): $e');
+      }
+    } finally {
+      _fulfilling.remove(rid);
+    }
+  }
+
+  Future<void> _showAnswer(Map<String, dynamic> r) async {
+    if (!mounted) return;
+    if (r['status'] == 'declined') {
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Petición cancelada'),
+          content: const Text(
+              'Tu amigo ha cancelado la subida de los audios que le pediste.'),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(c), child: const Text('Vale')),
+          ],
+        ),
+      );
+      return;
+    }
+    final total = _idList(r['message_ids']).length;
+    final bad = _idList(r['unavailable_ids']).length;
+    if (bad == 0) {
+      snack(context,
+          'Tu amigo te ha reenviado $total audio${total == 1 ? '' : 's'}. Se están descargando…');
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Algunos audios no se pudieron recuperar'),
+          content: Text(
+            bad == total
+                ? 'Tu amigo tampoco tiene guardados esos audios, así que no se pueden recuperar.'
+                : 'Se reenviaron ${total - bad} de $total. Tu amigo no tenía los otros $bad guardados.',
+          ),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(c), child: const Text('Vale')),
+          ],
+        ),
+      );
+    }
   }
 
   void _onMessages(List<Map<String, dynamic>> raw) {
@@ -625,6 +929,7 @@ class _HomeScreenState extends State<HomeScreen> {
       enqueueDownload(m); // guarda el audio en el móvil
     }
     _maybeCleanup();
+    _processRequests();
   }
 
   Future<void> _maybeCleanup() async {
@@ -645,6 +950,7 @@ class _HomeScreenState extends State<HomeScreen> {
     subT?.cancel();
     subM?.cancel();
     subS?.cancel();
+    subR?.cancel();
     super.dispose();
   }
 
@@ -836,7 +1142,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   title: Text('${t['name']}'),
                   subtitle: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis),
                   trailing: unread > 0
-                      ? Badge(label: Text('$unread'), backgroundColor: Colors.teal)
+                      ? Badge(label: Text('$unread'), backgroundColor: kAccent)
                       : null,
                   onLongPress: () => _deleteTopic(t, msgs),
                   onTap: () => Navigator.push(
@@ -1287,6 +1593,234 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  // ── Pedir audios caducados ──
+
+  Future<void> _askAudios(String? preId) async {
+    final waiting = waitingIds();
+    final missing = msgs
+        .where((m) =>
+            m['kind'] == 'audio' &&
+            m['audio_url'] == null &&
+            !localIds.contains(m['id']) &&
+            !waiting.contains(m['id']))
+        .toList();
+    if (missing.isEmpty) {
+      snack(context, 'No hay audios caducados por recuperar en este tema');
+      return;
+    }
+    final sel = <String>{
+      if (preId != null && missing.any((m) => m['id'] == preId)) preId,
+    };
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          title: const Text('Recuperar audios'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Estos audios ya no están en el servidor ni en tu móvil. '
+                    'Elige cuáles quieres pedirle a tu amigo.',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                ),
+                for (final m in missing)
+                  CheckboxListTile(
+                    dense: true,
+                    value: sel.contains(m['id']),
+                    onChanged: (v) => setD(() {
+                      v == true ? sel.add(m['id'] as String) : sel.remove(m['id']);
+                    }),
+                    title: Text(
+                      '🎤 ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)} · '
+                      '${m['sender_id'] == deviceId ? 'Tú' : m['sender_name']}',
+                    ),
+                    subtitle: Text(() {
+                      final t = DateTime.parse(m['created_at'] as String).toLocal();
+                      return '${p2(t.day)}/${p2(t.month)}/${t.year} ${p2(t.hour)}:${p2(t.minute)}';
+                    }()),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => setD(() {
+                if (sel.length == missing.length) {
+                  sel.clear();
+                } else {
+                  sel
+                    ..clear()
+                    ..addAll(missing.map((m) => m['id'] as String));
+                }
+              }),
+              child: Text(sel.length == missing.length ? 'Ninguno' : 'Todos'),
+            ),
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: sel.isEmpty ? null : () => Navigator.pop(c, true),
+              child: Text('Pedir (${sel.length})'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || sel.isEmpty) return;
+    try {
+      await sb.from('audio_requests').insert({
+        'room': room,
+        'requester_id': deviceId,
+        'requester_name': myName,
+        'message_ids': sel.toList(),
+      });
+      if (mounted) {
+        snack(context,
+            'Petición enviada. Cuando tu amigo la acepte, los audios se descargarán solos.');
+      }
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'No se pudo enviar la petición (¿ejecutaste el SQL nuevo?): $e');
+      }
+    }
+  }
+
+  // ── Fondo del chat (solo en este móvil) ──
+
+  Future<void> _setBgImage(StateSetter setSheet) async {
+    final x = await openFile(acceptedTypeGroups: [
+      const XTypeGroup(
+        label: 'Imágenes',
+        extensions: ['jpg', 'jpeg', 'png', 'webp'],
+        mimeTypes: ['image/*'],
+      ),
+    ]);
+    if (x == null) return;
+    try {
+      final base = await getApplicationDocumentsDirectory();
+      final dir = Directory('${base.path}/fondos');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final dst = File(
+          '${dir.path}/bg_${topicId}_${DateTime.now().millisecondsSinceEpoch}.img');
+      await x.openRead().cast<List<int>>().pipe(dst.openWrite());
+      await _forgetBgFile();
+      await prefs.setString('bg_$topicId', 'img:${dst.path}');
+      if (mounted) setState(() {});
+      setSheet(() {});
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo poner la foto: $e');
+    }
+  }
+
+  Future<void> _forgetBgFile() async {
+    final v = prefs.getString('bg_$topicId');
+    if (v != null && v.startsWith('img:')) {
+      try {
+        final f = File(v.substring(4));
+        await FileImage(f).evict();
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+  }
+
+  void _pickBackground() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: kBarDark,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setSheet) {
+          final cur = prefs.getString('bg_$topicId');
+          final hasImg = cur != null && cur.startsWith('img:');
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Fondo de este chat',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Solo lo ves tú, y cada tema puede tener el suyo.',
+                      style: TextStyle(fontSize: 13, color: Colors.white70),
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        for (var i = 0; i < _bgPresets.length; i++)
+                          GestureDetector(
+                            onTap: () async {
+                              await _forgetBgFile();
+                              await prefs.setString('bg_$topicId', 'preset:$i');
+                              if (mounted) setState(() {});
+                              setSheet(() {});
+                            },
+                            child: Container(
+                              width: 58,
+                              height: 58,
+                              decoration: presetDecoration(i).copyWith(
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: cur == 'preset:$i' ? kAccent : Colors.white24,
+                                  width: cur == 'preset:$i' ? 3 : 1,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    OutlinedButton.icon(
+                      onPressed: () => _setBgImage(setSheet),
+                      icon: const Icon(Icons.photo_library_outlined),
+                      label: const Text('Elegir foto de la galería'),
+                    ),
+                    if (hasImg) ...[
+                      const SizedBox(height: 8),
+                      const Text('Oscurecer la foto',
+                          style: TextStyle(fontSize: 13, color: Colors.white70)),
+                      Slider(
+                        min: 0,
+                        max: 0.8,
+                        value: (prefs.getDouble('bgdim_$topicId') ?? 0.35).clamp(0.0, 0.8),
+                        onChanged: (v) {
+                          prefs.setDouble('bgdim_$topicId', v);
+                          setState(() {});
+                          setSheet(() {});
+                        },
+                      ),
+                    ],
+                    TextButton.icon(
+                      onPressed: () async {
+                        await _forgetBgFile();
+                        await prefs.remove('bg_$topicId');
+                        if (mounted) setState(() {});
+                        setSheet(() {});
+                      },
+                      icon: const Icon(Icons.restore),
+                      label: const Text('Volver al fondo por defecto'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _inputBar() {
     return SafeArea(
       child: Padding(
@@ -1350,7 +1884,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!didPop) setState(selected.clear);
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF0B141A),
+        backgroundColor: kChatBg,
         appBar: selected.isNotEmpty
             ? AppBar(
                 leading: IconButton(
@@ -1381,10 +1915,15 @@ class _ChatScreenState extends State<ChatScreen> {
                 actions: [
                   PopupMenuButton<String>(
                     onSelected: (v) {
+                      if (v == 'bg') _pickBackground();
+                      if (v == 'recover') _askAudios(null);
                       if (v == 'all') _deleteAll();
                       if (v == 'topic') _deleteThisTopic();
                     },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'bg', child: Text('Cambiar fondo del chat')),
+                      PopupMenuItem(
+                          value: 'recover', child: Text('Recuperar audios caducados')),
                       PopupMenuItem(
                           value: 'all', child: Text('Borrar todos los mensajes')),
                       PopupMenuItem(value: 'topic', child: Text('Borrar este tema')),
@@ -1392,7 +1931,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ],
               ),
-        body: Column(
+        body: Container(
+          decoration: chatBgDecoration(topicId),
+          child: Column(
           children: [
             Expanded(
               child: msgs.isEmpty
@@ -1411,13 +1952,15 @@ class _ChatScreenState extends State<ChatScreen> {
                           selecting: selected.isNotEmpty,
                           selected: selected.contains(id),
                           onToggle: () => _toggleSelect(id),
+                          onRequest: () => _askAudios(id),
                         );
                       },
                     ),
             ),
             if (sending) const LinearProgressIndicator(),
-            _inputBar(),
+            Container(color: kBarDark, child: _inputBar()),
           ],
+        ),
         ),
       ),
     );
@@ -1431,12 +1974,14 @@ class Bubble extends StatefulWidget {
   final bool selecting; // hay mensajes seleccionados (modo borrar)
   final bool selected; // este mensaje está seleccionado
   final VoidCallback onToggle;
+  final VoidCallback onRequest; // pedir este audio caducado al otro móvil
   const Bubble({
     super.key,
     required this.m,
     required this.selecting,
     required this.selected,
     required this.onToggle,
+    required this.onRequest,
   });
   @override
   State<Bubble> createState() => _BubbleState();
@@ -1463,11 +2008,13 @@ class _BubbleState extends State<Bubble> {
     super.initState();
     dur = Duration(milliseconds: (widget.m['duration_ms'] as int?) ?? 0);
     localTick.addListener(_tick);
+    requestsNotifier.addListener(_tick);
   }
 
   @override
   void dispose() {
     localTick.removeListener(_tick);
+    requestsNotifier.removeListener(_tick);
     for (final s in subs) {
       s.cancel();
     }
@@ -1530,13 +2077,15 @@ class _BubbleState extends State<Bubble> {
     final maxMs = max(dur.inMilliseconds, 1).toDouble();
     final unheard = isAudio && !mine && !isHeard(id);
     final expired = isAudio && m['audio_url'] == null && !localIds.contains(id);
+    final waitingReq = expired && waitingIds().contains(id);
+    final unavailReq = expired && !waitingReq && unavailableIds().contains(id);
 
     // El audio es más ancho cuanto más dura (entre 200 px y el 72 % de la pantalla)
     final minW = 200.0;
     final maxW = max(minW, screenW * 0.72);
     final audioW = minW + (maxW - minW) * (min(dur.inSeconds, 90) / 90);
 
-    final bg = mine ? const Color(0xFF005C4B) : const Color(0xFF202C33);
+    final bg = mine ? kMine : kOther;
     final radius = BorderRadius.only(
       topLeft: Radius.circular(mine ? 14 : 3),
       topRight: Radius.circular(mine ? 3 : 14),
@@ -1550,7 +2099,7 @@ class _BubbleState extends State<Bubble> {
       onTap: widget.selecting ? widget.onToggle : null,
       child: Container(
         color: widget.selected
-            ? Colors.teal.withValues(alpha: 0.28)
+            ? kAccent.withValues(alpha: 0.28)
             : Colors.transparent,
         child: AbsorbPointer(
           absorbing: widget.selecting,
@@ -1577,15 +2126,38 @@ class _BubbleState extends State<Bubble> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (expired)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: screenW * 0.68),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.timer_off_outlined, size: 18, color: Colors.white60),
-                          SizedBox(width: 6),
-                          Text('Audio caducado',
-                              style: TextStyle(color: Colors.white60)),
+                          if (unheard)
+                            const Padding(
+                              padding: EdgeInsets.only(right: 2),
+                              child: Icon(Icons.error,
+                                  color: Colors.redAccent, size: 20),
+                            ),
+                          IconButton(
+                            onPressed: waitingReq ? null : widget.onRequest,
+                            icon: Icon(waitingReq
+                                ? Icons.hourglass_top
+                                : Icons.download_for_offline),
+                            iconSize: 34,
+                            padding: EdgeInsets.zero,
+                            constraints:
+                                const BoxConstraints(minWidth: 40, minHeight: 40),
+                          ),
+                          Flexible(
+                            child: Text(
+                              waitingReq
+                                  ? 'Esperando a que te lo reenvíen…'
+                                  : unavailReq
+                                      ? 'Tu amigo no lo tenía · toca para pedirlo otra vez'
+                                      : 'Audio no descargado · toca para pedirlo',
+                              style: const TextStyle(
+                                  fontSize: 13, color: Colors.white70),
+                            ),
+                          ),
                         ],
                       ),
                     )

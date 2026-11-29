@@ -36,6 +36,28 @@ drop policy if exists "settings abiertos" on room_settings;
 create policy "settings abiertos" on room_settings
   for all to anon using (true) with check (true);
 
+-- Fecha en la que se volvió a subir un audio caducado
+alter table messages add column if not exists reuploaded_at timestamptz;
+
+-- Peticiones: "reenvíame estos audios"
+create table if not exists audio_requests (
+  id uuid primary key default gen_random_uuid(),
+  room text not null,
+  requester_id text not null,
+  requester_name text not null,
+  message_ids uuid[] not null,
+  unavailable_ids uuid[] not null default '{}',
+  status text not null default 'pending'
+    check (status in ('pending', 'accepted', 'declined', 'done')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists audio_requests_room_idx on audio_requests (room, created_at);
+alter table audio_requests enable row level security;
+drop policy if exists "peticiones abiertas" on audio_requests;
+create policy "peticiones abiertas" on audio_requests
+  for all to anon using (true) with check (true);
+
 create index if not exists messages_room_idx on messages (room, created_at);
 create index if not exists messages_topic_idx on messages (topic_id, created_at);
 
@@ -63,6 +85,10 @@ begin
   end;
   begin
     alter publication supabase_realtime add table room_settings;
+  exception when duplicate_object then null;
+  end;
+  begin
+    alter publication supabase_realtime add table audio_requests;
   exception when duplicate_object then null;
   end;
 end $$;
