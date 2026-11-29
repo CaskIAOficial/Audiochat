@@ -120,6 +120,175 @@ int audioBytes(Map<String, dynamic> m) =>
     (m['size_bytes'] as num?)?.toInt() ??
     (((m['duration_ms'] as num?) ?? 0) * 6).toInt();
 
+// ───────────────────────── Personalización (solo en este móvil) ─────────────────────────
+
+/// Avisa a la app de que cambió el aspecto (colores / letra).
+final uiTick = ValueNotifier<int>(0);
+
+const _fonts = <(String, String?)>[
+  ('Normal', null),
+  ('Serif', 'serif'),
+  ('Máquina', 'monospace'),
+  ('Cursiva', 'cursive'),
+  ('Casual', 'casual'),
+  ('Condensada', 'sans-serif-condensed'),
+];
+
+const List<Color> _darkSwatches = [
+  Color(0xFF130B1F),
+  Color(0xFF000000),
+  Color(0xFF0B0F1A),
+  Color(0xFF1A1033),
+  Color(0xFF2A0F2E),
+  Color(0xFF0F172A),
+  Color(0xFF061B2B),
+  Color(0xFF0B1F14),
+  Color(0xFF1F1233),
+  Color(0xFF2B1B3D),
+  Color(0xFF3A1D63),
+  Color(0xFF4A1942),
+  Color(0xFF1E293B),
+  Color(0xFF14532D),
+];
+
+const List<Color> _bubbleSwatches = [
+  Color(0xFF5A2D9C),
+  Color(0xFF7B3FE4),
+  Color(0xFF2C2142),
+  Color(0xFF1F6FEB),
+  Color(0xFF0E7C86),
+  Color(0xFF1F7A4D),
+  Color(0xFFC2410C),
+  Color(0xFFB91C5B),
+  Color(0xFF374151),
+  Color(0xFF111827),
+  Color(0xFF7C2D12),
+  Color(0xFFB45309),
+  Color(0xFF4C1D95),
+  Color(0xFF831843),
+];
+
+Color uiColor(String key, Color def) {
+  final v = prefs.getInt(key);
+  return v == null ? def : Color(v);
+}
+
+/// Color de burbuja: el de este chat, si no el general, si no el de fábrica.
+Color bubbleColor(String topicId, bool mine) => uiColor(
+      mine ? 'mine_$topicId' : 'other_$topicId',
+      uiColor(mine ? 'bub_mine' : 'bub_other', mine ? kMine : kOther),
+    );
+
+void setUi(String key, Color? c) {
+  if (c == null) {
+    prefs.remove(key);
+  } else {
+    prefs.setInt(key, c.toARGB32());
+  }
+  uiTick.value++;
+}
+
+Widget sectionLabel(String t) => Padding(
+      padding: const EdgeInsets.only(top: 18, bottom: 8),
+      child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+    );
+
+Widget swatchRow(
+  List<Color> colors,
+  int? current,
+  ValueChanged<Color> onPick,
+  VoidCallback onReset,
+) {
+  return Wrap(
+    spacing: 10,
+    runSpacing: 10,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      for (final c in colors)
+        GestureDetector(
+          onTap: () => onPick(c),
+          child: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: c,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: current == c.toARGB32() ? Colors.white : Colors.white24,
+                width: current == c.toARGB32() ? 3 : 1,
+              ),
+            ),
+          ),
+        ),
+      TextButton(onPressed: onReset, child: const Text('Por defecto')),
+    ],
+  );
+}
+
+/// Pantalla de carga mientras llegan los temas.
+class _Splash extends StatefulWidget {
+  const _Splash();
+  @override
+  State<_Splash> createState() => _SplashState();
+}
+
+class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [kBgDark, Color(0xFF2A1450)],
+          ),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ScaleTransition(
+                scale: Tween(begin: 0.9, end: 1.08)
+                    .animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+                child: Container(
+                  width: 96,
+                  height: 96,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: kAccent.withValues(alpha: 0.18),
+                    border: Border.all(color: kAccent, width: 2),
+                  ),
+                  child: const Icon(Icons.graphic_eq, size: 52, color: Colors.white),
+                ),
+              ),
+              const SizedBox(height: 22),
+              const Text('Cargando tus temas…',
+                  style: TextStyle(fontSize: 16, color: Colors.white70)),
+              const SizedBox(height: 16),
+              const SizedBox(
+                width: 120,
+                child: LinearProgressIndicator(minHeight: 3),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Cuándo se quita el audio del servidor: [days] días después de enviarse,
 /// o 7 días después de volver a subirse si se pidió de nuevo.
 int expireMs(Map<String, dynamic> m, int days) {
@@ -314,20 +483,24 @@ Future<int> cleanupExpired(List<Map<String, dynamic>> data, int days) async {
 
 // ───────────────────────── Borrar ─────────────────────────
 
-Future<bool> confirm(BuildContext c, String title, String text) async {
+Future<bool> confirm(
+  BuildContext c,
+  String title,
+  String text, {
+  String yes = 'Borrar',
+  String no = 'Cancelar',
+}) async {
   final r = await showDialog<bool>(
     context: c,
     builder: (d) => AlertDialog(
       title: Text(title),
       content: Text(text),
       actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(d, false),
-            child: const Text('Cancelar')),
+        TextButton(onPressed: () => Navigator.pop(d, false), child: Text(no)),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
           onPressed: () => Navigator.pop(d, true),
-          child: const Text('Borrar'),
+          child: Text(yes),
         ),
       ],
     ),
@@ -520,25 +693,29 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Audios',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: kSeed,
-          brightness: Brightness.dark,
+    return ValueListenableBuilder<int>(
+      valueListenable: uiTick,
+      builder: (context, _, __) => MaterialApp(
+        title: 'Audios',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: kSeed,
+            brightness: Brightness.dark,
+          ),
+          fontFamily: prefs.getString('ui_font'),
+          scaffoldBackgroundColor: uiColor('ui_bg', kBgDark),
+          appBarTheme: AppBarTheme(
+            backgroundColor: uiColor('ui_header', kBarDark),
+            foregroundColor: Colors.white,
+            scrolledUnderElevation: 0,
+          ),
+          useMaterial3: true,
         ),
-        scaffoldBackgroundColor: kBgDark,
-        appBarTheme: const AppBarTheme(
-          backgroundColor: kBarDark,
-          foregroundColor: Colors.white,
-          scrolledUnderElevation: 0,
-        ),
-        useMaterial3: true,
+        home: logged
+            ? HomeScreen(key: ValueKey('$room|$deviceId'), onLogout: refresh)
+            : SetupScreen(onDone: refresh),
       ),
-      home: logged
-          ? HomeScreen(key: ValueKey('$room|$deviceId'), onLogout: refresh)
-          : SetupScreen(onDone: refresh),
     );
   }
 }
@@ -655,6 +832,8 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> messages = [];
   final seen = <String>{};
   bool firstLoad = true;
+  bool topicsLoaded = false; // ya llegaron los temas
+  bool timedOut = false; // sin conexión: no esperar más de unos segundos
   final int retention = _defaultRetention; // días fijos en el servidor
   bool cleaning = false;
   StreamSubscription? subT, subM, subR;
@@ -673,7 +852,16 @@ class _HomeScreenState extends State<HomeScreen> {
         .eq('room', room)
         .order('created_at', ascending: true)
         .listen((d) {
-      if (mounted) setState(() => topics = sorted(d));
+      if (mounted) {
+        setState(() {
+          topics = sorted(d);
+          topicsLoaded = true;
+        });
+      }
+    });
+    // Si no hay conexión, no se queda cargando para siempre
+    Timer(const Duration(seconds: 7), () {
+      if (mounted && !_ready) setState(() => timedOut = true);
     });
     subM = sb
         .from('messages')
@@ -1069,9 +1257,19 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  bool get _ready => (topicsLoaded && !firstLoad) || timedOut;
+
   @override
   Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 350),
+      child: _ready ? _home(context) : const _Splash(),
+    );
+  }
+
+  Widget _home(BuildContext context) {
     return Scaffold(
+      key: const ValueKey('home'),
       appBar: AppBar(
         title: const Text('Temas'),
         actions: [
@@ -1246,8 +1444,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _logout() async {
-    final ok = await confirm(context, 'Cambiar código / nombre',
-        'Se cerrará tu sesión en este móvil. Los audios guardados no se borran.');
+    final ok = await confirm(
+      context,
+      '¿Cambiar el código del chat?',
+      'Si lo cambias, se perderá el código que tienes ahora y dejarás de ver '
+          'este chat hasta que lo vuelvas a escribir. Tus audios guardados en el '
+          'móvil no se borran.\n\n¿De verdad quieres cambiarlo?',
+      yes: 'Sí',
+      no: 'No',
+    );
     if (!ok) return;
     await prefs.remove('room');
     await prefs.remove('name');
@@ -1292,6 +1497,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const Divider(height: 32),
           ListTile(
+            leading: const Icon(Icons.palette_outlined),
+            title: const Text('Apariencia de la app'),
+            subtitle: const Text('Cabecera, fondo, letra y burbujas'),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AppearanceScreen()),
+            ),
+          ),
+          ListTile(
             leading: const Icon(Icons.system_update),
             title: const Text('Buscar actualización'),
             subtitle: Text('Versión $_buildNumber'),
@@ -1302,6 +1516,125 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: const Text('Cambiar código / nombre'),
             subtitle: Text('Código actual: $room · Nombre: $myName'),
             onTap: _logout,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ───────────────────────── Apariencia de la app ─────────────────────────
+
+class AppearanceScreen extends StatefulWidget {
+  const AppearanceScreen({super.key});
+  @override
+  State<AppearanceScreen> createState() => _AppearanceScreenState();
+}
+
+class _AppearanceScreenState extends State<AppearanceScreen> {
+  void _set(String key, Color? c) {
+    setUi(key, c);
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final font = prefs.getString('ui_font');
+    return Scaffold(
+      appBar: AppBar(title: const Text('Apariencia')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Solo cambia en tu móvil. Lo de tu amigo no se toca.',
+              style: TextStyle(color: Colors.white70),
+            ),
+          ),
+          sectionLabel('Cabecera (barra de arriba)'),
+          swatchRow(_darkSwatches, prefs.getInt('ui_header'),
+              (c) => _set('ui_header', c), () => _set('ui_header', null)),
+          sectionLabel('Fondo de la pantalla principal'),
+          swatchRow(_darkSwatches, prefs.getInt('ui_bg'), (c) => _set('ui_bg', c),
+              () => _set('ui_bg', null)),
+          sectionLabel('Tipo de letra'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final f in _fonts)
+                ChoiceChip(
+                  selected: font == f.$2,
+                  label: Text(f.$1, style: TextStyle(fontFamily: f.$2)),
+                  onSelected: (_) {
+                    if (f.$2 == null) {
+                      prefs.remove('ui_font');
+                    } else {
+                      prefs.setString('ui_font', f.$2!);
+                    }
+                    uiTick.value++;
+                    setState(() {});
+                  },
+                ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'Algunas letras pueden verse igual en ciertos móviles.',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+          ),
+          sectionLabel('Mis burbujas (todos los chats)'),
+          swatchRow(_bubbleSwatches, prefs.getInt('bub_mine'),
+              (c) => _set('bub_mine', c), () => _set('bub_mine', null)),
+          sectionLabel('Burbujas de tu amigo (todos los chats)'),
+          swatchRow(_bubbleSwatches, prefs.getInt('bub_other'),
+              (c) => _set('bub_other', c), () => _set('bub_other', null)),
+          const Padding(
+            padding: EdgeInsets.only(top: 16),
+            child: Text(
+              'Dentro de cada chat, en los tres puntos → Personalizar chat, '
+              'puedes poner colores distintos solo para ese tema.',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: kChatBg,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: uiColor('bub_other', kOther),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Text('Mensaje de tu amigo'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: uiColor('bub_mine', kMine),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Text('Mi mensaje'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -1648,6 +1981,11 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (c, setSheet) {
           final cur = prefs.getString('bg_$topicId');
           final hasImg = cur != null && cur.startsWith('img:');
+          void setChatColor(String key, Color? col) {
+            setUi(key, col);
+            if (mounted) setState(() {});
+            setSheet(() {});
+          }
           return SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
@@ -1656,11 +1994,11 @@ class _ChatScreenState extends State<ChatScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Fondo de este chat',
+                    const Text('Personalizar este chat',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
                     const SizedBox(height: 4),
                     const Text(
-                      'Solo lo ves tú, y cada tema puede tener el suyo.',
+                      'Solo lo ves tú, y cada tema puede tener lo suyo.',
                       style: TextStyle(fontSize: 13, color: Colors.white70),
                     ),
                     const SizedBox(height: 14),
@@ -1720,6 +2058,27 @@ class _ChatScreenState extends State<ChatScreen> {
                       },
                       icon: const Icon(Icons.restore),
                       label: const Text('Volver al fondo por defecto'),
+                    ),
+                    sectionLabel('Cabecera de este chat'),
+                    swatchRow(
+                      _darkSwatches,
+                      prefs.getInt('head_$topicId'),
+                      (col) => setChatColor('head_$topicId', col),
+                      () => setChatColor('head_$topicId', null),
+                    ),
+                    sectionLabel('Mis burbujas en este chat'),
+                    swatchRow(
+                      _bubbleSwatches,
+                      prefs.getInt('mine_$topicId'),
+                      (col) => setChatColor('mine_$topicId', col),
+                      () => setChatColor('mine_$topicId', null),
+                    ),
+                    sectionLabel('Burbujas de tu amigo en este chat'),
+                    swatchRow(
+                      _bubbleSwatches,
+                      prefs.getInt('other_$topicId'),
+                      (col) => setChatColor('other_$topicId', col),
+                      () => setChatColor('other_$topicId', null),
                     ),
                   ],
                 ),
@@ -1821,6 +2180,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 ],
               )
             : AppBar(
+                backgroundColor: prefs.getInt('head_$topicId') == null
+                    ? null
+                    : Color(prefs.getInt('head_$topicId')!),
                 title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
                 actions: [
                   PopupMenuButton<String>(
@@ -1831,7 +2193,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       if (v == 'topic') _deleteThisTopic();
                     },
                     itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'bg', child: Text('Cambiar fondo del chat')),
+                      PopupMenuItem(value: 'bg', child: Text('Personalizar chat')),
                       PopupMenuItem(
                           value: 'recover', child: Text('Recuperar audios caducados')),
                       PopupMenuItem(
@@ -1996,7 +2358,7 @@ class _BubbleState extends State<Bubble> {
         ? fmtBytes(audioBytes(m))
         : fmtBytes(utf8.encode('${m['body'] ?? ''}').length);
 
-    final bg = mine ? kMine : kOther;
+    final bg = bubbleColor(m['topic_id'] as String, mine);
     final radius = BorderRadius.only(
       topLeft: Radius.circular(mine ? 14 : 3),
       topRight: Radius.circular(mine ? 3 : 14),
