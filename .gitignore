@@ -1,0 +1,8 @@
+.dart_tool/
+build/
+android/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec.lock
+.idea/
+*.iml

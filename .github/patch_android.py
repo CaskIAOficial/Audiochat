@@ -1,0 +1,44 @@
+"""Ajusta el proyecto Android generado por `flutter create` para esta app."""
+import pathlib
+import re
+import sys
+
+root = pathlib.Path("android/app")
+
+# 1) Permisos y nombre de la app
+manifest = root / "src/main/AndroidManifest.xml"
+text = manifest.read_text(encoding="utf-8")
+perms = """    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+"""
+if "android.permission.RECORD_AUDIO" not in text:
+    text = text.replace("<application", perms + "    <application", 1)
+text = re.sub(r'android:label="[^"]*"', 'android:label="Audios"', text, count=1)
+manifest.write_text(text, encoding="utf-8")
+
+# 2) Gradle (Kotlin DSL o Groovy según la versión de Flutter)
+kts = root / "build.gradle.kts"
+groovy = root / "build.gradle"
+if kts.exists():
+    g, is_kts = kts, True
+elif groovy.exists():
+    g, is_kts = groovy, False
+else:
+    sys.exit("No encuentro build.gradle(.kts) en android/app")
+
+s = g.read_text(encoding="utf-8")
+s = s.replace("flutter.minSdkVersion", "23")  # el micrófono necesita API 23+
+
+if is_kts:
+    if "isCoreLibraryDesugaringEnabled" not in s:
+        s = re.sub(r"(compileOptions\s*\{)", r"\1\n        isCoreLibraryDesugaringEnabled = true", s, count=1)
+        s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+else:
+    if "coreLibraryDesugaringEnabled" not in s:
+        s = re.sub(r"(compileOptions\s*\{)", r"\1\n        coreLibraryDesugaringEnabled true", s, count=1)
+        s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+
+g.write_text(s, encoding="utf-8")
+print("Android ajustado:", g)
