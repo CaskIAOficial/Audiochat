@@ -958,7 +958,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           .where((f) => f.path.endsWith('.m4a'))
           .toList();
       final enc = ZipFileEncoder();
-      await enc.create(zipPath);
+      enc.create(zipPath);
       await enc.addFile(metaFile, 'data.json');
       for (final f in files) {
         await enc.addFile(f, 'audios/${f.uri.pathSegments.last}');
