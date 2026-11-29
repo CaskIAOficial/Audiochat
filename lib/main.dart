@@ -54,7 +54,10 @@ Future<void> notify(String title, String body) {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
-  await Supabase.initialize(url: _supabaseUrl, anonKey: _supabaseKey);
+  // Limpia la URL por si se copió con algo extra (/rest/v1/, barra final, espacios)
+  final u = Uri.parse(_supabaseUrl.trim());
+  final cleanUrl = u.host.isEmpty ? _supabaseUrl.trim() : '${u.scheme}://${u.host}';
+  await Supabase.initialize(url: cleanUrl, anonKey: _supabaseKey.trim());
   await notifier.initialize(const InitializationSettings(
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
