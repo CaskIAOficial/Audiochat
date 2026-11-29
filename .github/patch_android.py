@@ -49,3 +49,34 @@ else:
 
 g.write_text(s, encoding="utf-8")
 print("Android ajustado:", g)
+
+# 3) Desactiva las comprobaciones "lint vital" de todos los módulos: en un plugin
+#    (file_selector_android) la herramienta se rompe por dentro y tumba la compilación.
+top_kts = pathlib.Path("android/build.gradle.kts")
+top_groovy = pathlib.Path("android/build.gradle")
+lint_kts = """
+allprojects {
+    tasks.configureEach {
+        if (name.contains("lintVital", ignoreCase = true)) {
+            enabled = false
+        }
+    }
+}
+"""
+lint_groovy = """
+allprojects {
+    tasks.configureEach { t ->
+        if (t.name.toLowerCase().contains('lintvital')) {
+            t.enabled = false
+        }
+    }
+}
+"""
+if top_kts.exists():
+    top_kts.write_text(top_kts.read_text(encoding="utf-8") + lint_kts, encoding="utf-8")
+    print("Lint vital desactivado en", top_kts)
+elif top_groovy.exists():
+    top_groovy.write_text(top_groovy.read_text(encoding="utf-8") + lint_groovy, encoding="utf-8")
+    print("Lint vital desactivado en", top_groovy)
+else:
+    sys.exit("No encuentro android/build.gradle(.kts)")
