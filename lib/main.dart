@@ -2086,7 +2086,8 @@ class _HomeScreenState extends State<HomeScreen> {
             if (!seen.add(eventId)) continue;
             if (event['event_type'] == 'storage_warning') {
               toast('Aviso: el almacenamiento de fotos y vídeos se acerca al 90 %.');
-            } else if (event['event_type'] == 'cleanup_completed') {
+            } else if (event['event_type'] == 'cleanup_completed' ||
+                event['event_type'] == 'manual_cleanup_completed') {
               toast('Limpieza multimedia realizada. Las copias del móvil siguen guardadas.');
             } else if (event['event_type'] == 'uploads_paused') {
               toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
