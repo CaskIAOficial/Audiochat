@@ -1650,6 +1650,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool cleaning = false;
   StreamSubscription? subT, subM, subR;
   Timer? cleanTimer;
+  Timer? _mediaSyncTimer;
+  bool _mediaSyncRunning = false;
   final _promptedReq = <String>{}; // peticiones ya mostradas en esta sesión
   final _fulfilling = <String>{};
   bool _reqBusy = false;
@@ -1661,6 +1663,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _mediaSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) => _syncAllMedia());
     subT = sb
         .from('topics')
         .stream(primaryKey: ['id'])
@@ -1674,6 +1677,7 @@ class _HomeScreenState extends State<HomeScreen> {
         });
         _openPendingNotificationTopic();
         _ensureImportant();
+        unawaited(_syncAllMedia());
       }
     });
     // Si no hay conexión, no se queda cargando para siempre
@@ -2038,6 +2042,36 @@ class _HomeScreenState extends State<HomeScreen> {
     _processRequests();
   }
 
+  Future<void> _syncAllMedia() async {
+    if (_mediaSyncRunning || room.isEmpty || topics.isEmpty) return;
+    _mediaSyncRunning = true;
+    try {
+      for (final topic in topics) {
+        if (!mounted) break;
+        try {
+          final result = await mediaService.list(room, deviceId, '${topic['id']}');
+          mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
+          mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
+          final items = ((result['items'] as List?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map));
+          for (final item in items) {
+            try {
+              await mediaService.downloadAndAcknowledge(
+                item: item, room: room, deviceId: deviceId,
+              );
+            } catch (e) {
+              debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
+            }
+          }
+        } catch (e) {
+          debugPrint('Audiochat multimedia: sincronización pendiente: $e');
+        }
+      }
+    } finally {
+      _mediaSyncRunning = false;
+    }
+  }
+
   Future<void> _maybeCleanup() async {
     if (cleaning || firstLoad) return;
     cleaning = true;
@@ -2053,6 +2087,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     cleanTimer?.cancel();
+    _mediaSyncTimer?.cancel();
     remindTimer?.cancel();
     subT?.cancel();
     subM?.cancel();
