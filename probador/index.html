@@ -17,6 +17,8 @@
   button.sec{background:#3a2c55}
   button.rec{background:#dc2626}
   .row{display:flex;gap:8px}.row>*{flex:1}
+  .inlineCheck{display:flex;align-items:center;gap:8px;color:var(--fg);font-size:13px;margin-top:8px}
+  .inlineCheck input{width:auto;margin:0}
   #log{height:300px;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:4px}
   .m{max-width:85%;padding:8px 10px;border-radius:10px;background:var(--their);align-self:flex-start;word-break:break-word}
   .m.me{background:var(--mine);align-self:flex-end}
@@ -47,6 +49,8 @@
   <select id="topic"></select>
   <div id="log"></div>
   <div class="row"><input id="txt" placeholder="Escribe un mensaje"><button id="send" style="flex:0 0 90px;margin:0">Enviar</button></div>
+  <label class="inlineCheck"><input id="important" type="checkbox"> Marcar el mensaje como MUY IMPORTANTE</label>
+  <button id="buzz" type="button" class="sec">‼️ Enviar ZUMBADOR a este tema</button>
   <button id="rec" type="button">🎙 Iniciar grabación</button>
   <div id="st"></div>
 </div>
@@ -111,9 +115,24 @@ async function insertMsg(row){
 
 $('send').onclick = async () => {
   const t = $('txt').value.trim(); if(!t) return;
-  try{ await insertMsg({kind:'text', body:t}); $('txt').value=''; status('Texto enviado','ok'); }
-  catch(e){ status('Error: '+e.message,'err'); }
+  try{
+    await insertMsg({kind:'text', body:t, important:$('important').checked});
+    $('txt').value=''; $('important').checked=false;
+    status('Texto enviado'+( $('important').checked ? '' : ''),'ok');
+  }catch(e){ status('Error: '+e.message,'err'); }
 };
+
+async function sendBuzzer(){
+  $('buzz').disabled=true;
+  try{
+    const r=await api('/functions/v1/send-alert',{method:'POST',headers:hdr({'Content-Type':'application/json'}),
+      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:'buzz'})});
+    const result=await r.json();
+    status(result.throttled?'Espera unos segundos antes de repetir el zumbador':'Zumbador enviado','ok');
+  }catch(e){status('Error al enviar zumbador: '+e.message,'err');}
+  finally{$('buzz').disabled=false;}
+}
+$('buzz').onclick=sendBuzzer;
 
 // Grabación con el micrófono del navegador
 let mr, chunks=[], t0=0, stream, recording=false, starting=false, uploading=false;
@@ -153,7 +172,8 @@ async function upload(){
   try{
     status('Subiendo audio…');
     await api('/storage/v1/object/audios/'+path, {method:'POST', headers:hdr({'Content-Type':type}), body:blob});
-    await insertMsg({kind:'audio', audio_url: base+'/storage/v1/object/public/audios/'+path, duration_ms:ms, size_bytes:blob.size});
+    await insertMsg({kind:'audio', audio_url: base+'/storage/v1/object/public/audios/'+path, duration_ms:ms, size_bytes:blob.size, important:$('important').checked});
+    $('important').checked=false;
     status('Audio enviado','ok');
   }catch(e){ status('Error: '+e.message,'err'); }
   finally{ uploading=false; $('rec').disabled=false; $('rec').classList.remove('rec'); $('rec').textContent='🎙 Iniciar grabación'; }
