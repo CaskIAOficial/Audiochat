@@ -2070,6 +2070,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _resetEverything() async {
+    final first = await confirm(
+      context,
+      '¿Borrar todos los datos?',
+      'Se eliminarán de Supabase todos los mensajes, temas, solicitudes, registros de dispositivos y audios guardados en el servidor. También se borrarán los audios guardados en ESTE móvil. No se pueden borrar las copias que tus amigos ya tengan en sus teléfonos.\n\nEsta operación no se puede deshacer.',
+      yes: 'Continuar',
+      no: 'Cancelar',
+    );
+    if (!first || !mounted) return;
+
+    final controller = TextEditingController();
+    final typed = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('¿Estás seguro, seguro?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Para confirmar definitivamente, escribe exactamente: BORRAR TODO'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(
+                hintText: 'BORRAR TODO',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Sí, borrar todo'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (typed == null || !mounted) return;
+    if (typed != 'BORRAR TODO') {
+      snack(context, 'El texto no coincide. No se ha borrado nada.');
+      return;
+    }
+
+    setState(() {
+      busy = true;
+      busyText = 'Borrando datos y archivos del servidor…';
+    });
+    try {
+      final response = await sb.functions.invoke(
+        'reset-audiochat',
+        body: {'device_id': deviceId, 'confirmation': 'BORRAR TODO'},
+      );
+      final result = response.data;
+      if (response.status < 200 || response.status >= 300 ||
+          result is! Map || result['success'] != true) {
+        throw Exception('El servidor no ha confirmado el borrado completo.');
+      }
+
+      final dir = await audioDir();
+      for (final entity in dir.listSync()) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+      }
+      localIds.clear();
+      localTick.value++;
+      _heard.clear();
+      _receipts.clear();
+      _outbox.clear();
+      await prefs.remove('heard');
+      await prefs.remove('receipts');
+      await prefs.remove('outbox');
+      await prefs.remove('req_seen');
+      await prefs.remove('imp_remind');
+      await prefs.remove('device_topics');
+      await loadLocalIds();
+
+      // El registro de notificaciones también se ha limpiado en el servidor.
+      // Volvemos a registrar este móvil; los demás se registrarán al abrir la app.
+      await registerCurrentDeviceForPush();
+      if (mounted) {
+        setState(() {
+          localCount = 0;
+          localBytes = 0;
+          busy = false;
+          busyText = '';
+        });
+        snack(context, 'Audiochat está limpio. Ya puedes empezar desde cero.');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          busyText = '';
+        });
+        snack(context, 'No se pudo completar el borrado: $e');
+      }
+    }
+  }
+
   Future<void> _logout() async {
     final ok = await confirm(
       context,
@@ -2154,6 +2263,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: const Text('Cambiar código / nombre'),
             subtitle: Text('Código actual: $room · Nombre: $myName'),
             onTap: _logout,
+          ),
+          const Divider(height: 32),
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 18),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.10),
+              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.65)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.delete_forever, color: Colors.redAccent, size: 30),
+              title: const Text(
+                'Borrar todos los datos',
+                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Vacía todos los chats y audios de Supabase y los audios de este móvil. Requiere dos confirmaciones.',
+              ),
+              enabled: !busy,
+              onTap: _resetEverything,
+            ),
           ),
         ],
       ),
