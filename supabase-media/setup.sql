@@ -25,11 +25,15 @@ create table if not exists public.media_items (
   kind text not null check (kind in ('photo','video','document')),
   object_path text not null unique,
   mime_type text not null,
+  file_name text,
   size_bytes bigint not null check (size_bytes > 0),
   duration_ms integer,
   created_at timestamptz not null default now(),
   remote_deleted_at timestamptz
 );
+-- Conserva el nombre original de los documentos multimedia.
+alter table public.media_items add column if not exists file_name text;
+
 -- Migración idempotente para admitir documentos además de fotos y vídeos.
 alter table public.media_items drop constraint if exists media_items_kind_check;
 alter table public.media_items add constraint media_items_kind_check
