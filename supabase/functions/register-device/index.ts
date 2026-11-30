@@ -34,13 +34,13 @@ Deno.serve(async (req) => {
 
     if (action === "unregister") {
       const { error } = await supabase.from("push_tokens")
-        .delete().eq("room", room.trim().toLowerCase()).eq("device_id", device_id);
+        .delete().eq("room", room.trim()).eq("device_id", device_id);
       if (error) throw error;
       return Response.json({ unregistered: true }, { headers: corsHeaders });
     }
 
     const { error } = await supabase.from("push_tokens").upsert({
-      room: room.trim().toLowerCase(),
+      room: room.trim(),
       device_id,
       token,
       platform,
