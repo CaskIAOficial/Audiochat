@@ -53,7 +53,9 @@ jobs:
       - name: Compilar APK
         run: >
           flutter build apk --release
-          --dart-define=BUILD_NUMBER=${{ github.run_number }}
+          # Los artefactos de PR no son releases oficiales: no deben superar
+          # el número de la última versión publicada en GitHub Releases.
+          --dart-define=BUILD_NUMBER=${{ github.event_name == 'pull_request' && '0' || github.run_number }}
           --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
           --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
