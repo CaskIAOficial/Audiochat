@@ -3636,7 +3636,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     await Clipboard.setData(ClipboardData(
-      text: list.map((m) => '${m['body'] ?? ''}').join('\\n'),
+      text: list.map((m) => '${m['body'] ?? ''}').join('\n'),
     ));
     if (mounted) snack(context, list.length == 1 ? 'Mensaje copiado' : '${list.length} mensajes copiados');
   }
