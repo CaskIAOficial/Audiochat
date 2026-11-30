@@ -2856,7 +2856,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             leading: const Icon(Icons.phone_android),
             title: const Text('Guardado en este móvil'),
             subtitle: Text(
-              '$localCount audios · ${fmtBytes(localBytes)}\\n'
+              '$localCount audios · ${fmtBytes(localBytes)}\n'
               '$localMediaCount fotos y vídeos · ${fmtBytes(localMediaBytes)}',
             ),
           ),
