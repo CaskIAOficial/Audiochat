@@ -104,7 +104,12 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values (
   'media', 'media', false, 47185920,
   array['image/jpeg','image/png','image/webp','image/heic','image/heif',
-        'video/mp4','video/quicktime','video/webm']
+        'video/mp4','video/quicktime','video/webm',
+        'application/pdf','text/plain','text/csv','application/rtf','application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.ms-powerpoint','application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'application/zip','application/x-7z-compressed']
 )
 on conflict (id) do update set
   public = false,
