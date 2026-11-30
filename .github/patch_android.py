@@ -142,6 +142,7 @@ def write_tone(filename, notes, sample_rate=44100):
                 frames.extend(struct.pack("<h", sample))
         wav.writeframes(frames)
 
-write_tone("audiochat_important.wav", [(880, 0.13), (0, 0.04), (1175, 0.17), (0, 0.05), (1568, 0.25)])
-write_tone("audiochat_buzzer.wav", [(440, 0.24), (0, 0.06), (440, 0.24), (0, 0.06), (660, 0.30)])
+write_tone("audiochat_important.wav", [(1046, 0.12), (0, 0.05), (1318, 0.16), (0, 0.05), (1760, 0.28)])
+write_tone("audiochat_topic_important.wav", [(659, 0.18), (0, 0.08), (784, 0.18), (0, 0.08), (988, 0.32)])
+write_tone("audiochat_buzzer.wav", [(392, 0.18), (0, 0.05), (392, 0.18), (0, 0.05), (523, 0.22), (0, 0.05), (659, 0.28)])
 print("Tonos urgentes generados en", raw)
