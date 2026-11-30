@@ -1744,9 +1744,6 @@ class _HomeScreenState extends State<HomeScreen> {
           if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
             final t = topics.where((t) => t['id'] == m['topic_id']);
             final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
-            final preview = m['kind'] == 'audio'
-                ? '🎤 Ha enviado un mensaje de voz'
-                : '${m['body'] ?? 'Mensaje nuevo'}';
             unawaited(notifyTopicSummary(
               '❗ $chatName',
               topicId: '${m['topic_id']}',
