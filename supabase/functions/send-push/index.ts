@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
     const topicName = String(topic?.name ?? "Chat").trim() || "Chat";
     const isImportant = message.important === true || topicName.toLowerCase() === "importante";
     const notificationTitle = isImportant
-      ? (topicName.toLowerCase() === "importante" ? "❗ Importante" : "❗ " + topicName)
+      ? "❗ MUY IMPORTANTE · " + topicName
       : topicName;
 
     const { data: devices, error } = await supabase
@@ -115,7 +115,10 @@ Deno.serve(async (req) => {
     const notificationData = {
       room: message.room,
       topic_id: message.topic_id,
+      topic_name: topicName,
       message_id: message.id,
+      alert_id: message.id,
+      alert_type: isImportant ? "important" : "message",
       kind: message.kind,
       notification_title: notificationTitle,
       notification_body: body,
