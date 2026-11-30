@@ -15,6 +15,7 @@ class MediaService {
   static const int maxFileBytes = 45 * 1024 * 1024;
 
   Directory? _directory;
+  final Set<String> _downloadsInFlight = {};
 
   Future<Directory> _mediaDirectory() async {
     if (_directory != null) return _directory!;
@@ -138,8 +139,10 @@ class MediaService {
     required String deviceId,
   }) async {
     final id = item['id'] as String;
-    final mime = item['mime_type'] as String;
-    final file = await localFile(id, mime);
+    if (!_downloadsInFlight.add(id)) return false;
+    try {
+      final mime = item['mime_type'] as String;
+      final file = await localFile(id, mime);
     if (await file.exists() && await file.length() > 0) {
       await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
       return false;
@@ -167,6 +170,9 @@ class MediaService {
       if (await part.exists()) {
         try { await part.delete(); } catch (_) {}
       }
+    }
+    } finally {
+      _downloadsInFlight.remove(id);
     }
   }
 }
