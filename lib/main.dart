@@ -4443,10 +4443,7 @@ class _MediaBubbleState extends State<MediaBubble> {
       }
       if (widget.message['kind'] == 'document') {
         if (exists) {
-          final result = await OpenFilex.open(file.path);
-          if (result.type != ResultType.done && mounted) {
-            snack(context, 'No hay una aplicación compatible para abrir este documento');
-          }
+          await OpenFilex.open(file.path);
         } else if (url != null && url.isNotEmpty) {
           await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
         }
