@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Cliente independiente para multimedia. No usa ni modifica la conexión
@@ -185,5 +184,3 @@ class MediaService {
     }
   }
 }
-
-final mediaLocalTick = ValueNotifier<int>(0);
