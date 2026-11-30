@@ -120,7 +120,7 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
   final alertType = data['alert_type'] ?? 'message';
   if (alertType == 'important' || alertType == 'buzz') {
     final isBuzz = alertType == 'buzz';
-    final channelId = isBuzz ? 'audiochat_buzzer_v1' : 'audiochat_important_v1';
+    final channelId = isBuzz ? 'audiochat_buzzer_v2' : 'audiochat_important_v2';
     final channelName = isBuzz ? 'Zumbador' : 'Muy importantes';
     await backgroundNotifier.show(
       _stableNotificationId(data['alert_id'] ?? '${topicId}_$alertType'),
@@ -761,7 +761,7 @@ Future<void> showSpecialAlert({
   required String body,
 }) async {
   final isBuzz = alertType == 'buzz';
-  final channelId = isBuzz ? 'audiochat_buzzer_v1' : 'audiochat_important_v1';
+  final channelId = isBuzz ? 'audiochat_buzzer_v2' : 'audiochat_important_v2';
   final channelName = isBuzz ? 'Zumbador' : 'Muy importantes';
   await notifier.show(
     _stableNotificationId(alertId),
@@ -1301,7 +1301,7 @@ Future<void> main() async {
   );
   await androidNotifications?.createNotificationChannel(
     AndroidNotificationChannel(
-      'audiochat_important_v1',
+      'audiochat_important_v2',
       'Muy importantes',
       description: 'Mensajes y avisos muy importantes',
       importance: Importance.max,
@@ -1311,7 +1311,7 @@ Future<void> main() async {
   );
   await androidNotifications?.createNotificationChannel(
     AndroidNotificationChannel(
-      'audiochat_buzzer_v1',
+      'audiochat_buzzer_v2',
       'Zumbador',
       description: 'Avisos urgentes para entrar en un tema',
       importance: Importance.max,
