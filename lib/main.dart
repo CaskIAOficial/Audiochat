@@ -577,7 +577,13 @@ void markHeard(Iterable<String> ids) {
 }
 
 void snack(BuildContext c, String s) =>
-    ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(s)));
+    ScaffoldMessenger.of(c).showSnackBar(SnackBar(
+      content: Text(s),
+      behavior: SnackBarBehavior.floating,
+      // Deja libre el compositor del chat y sitúa los avisos por encima.
+      margin: EdgeInsets.fromLTRB(12, 0, 12, 84 + MediaQuery.of(c).padding.bottom),
+      duration: const Duration(seconds: 3),
+    ));
 
 // ───────────────────────── Audios guardados en el móvil ─────────────────────────
 
@@ -1187,8 +1193,8 @@ Future<void> flushReceipts() async {
 // ───────────────────────── Actualizar la app ─────────────────────────
 
 /// Busca una versión nueva en GitHub Releases y ofrece descargarla.
-Future<void> checkUpdate(BuildContext context) async {
-  snack(context, 'Buscando actualización…');
+Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
+  if (!silent) snack(context, 'Buscando actualización…');
   try {
     final client = HttpClient();
     final req = await client.getUrl(Uri.parse(_releasesApi));
@@ -1206,13 +1212,13 @@ Future<void> checkUpdate(BuildContext context) async {
     final latest =
         int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (latest <= _buildNumber) {
-      snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
+      if (!silent) snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
       return;
     }
     final assets = (j['assets'] as List).cast<Map<String, dynamic>>();
     final apk = assets.where((a) => (a['name'] as String).endsWith('.apk'));
     if (apk.isEmpty) {
-      snack(context, 'Hay versión nueva pero aún no tiene APK');
+      if (!silent) snack(context, 'Hay versión nueva pero aún no tiene APK');
       return;
     }
     final url = apk.first['browser_download_url'] as String;
@@ -1664,10 +1670,19 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _seededImportant = false;
   final _impSeen = <String>{}; // mensajes importantes ya avisados
   Timer? remindTimer;
+  List<String> _localTopicOrder = [];
+  Timer? _automaticUpdateTimer;
 
   @override
   void initState() {
     super.initState();
+    _localTopicOrder = prefs.getStringList('topic_order_$room') ?? <String>[];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkForUpdatesAutomatically();
+    });
+    _automaticUpdateTimer = Timer.periodic(const Duration(hours: 8), (_) {
+      if (mounted) _checkForUpdatesAutomatically();
+    });
     _mediaSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) => _syncAllMedia());
     subT = sb
         .from('topics')
@@ -2106,8 +2121,18 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _checkForUpdatesAutomatically() async {
+    if (!mounted || room.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = prefs.getInt('last_auto_update_check') ?? 0;
+    if (now - last < const Duration(hours: 6).inMilliseconds) return;
+    await prefs.setInt('last_auto_update_check', now);
+    await checkUpdate(context, silent: true);
+  }
+
   @override
   void dispose() {
+    _automaticUpdateTimer?.cancel();
     cleanTimer?.cancel();
     _mediaSyncTimer?.cancel();
     remindTimer?.cancel();
@@ -2213,10 +2238,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _home(BuildContext context) {
     // El tema Importante siempre va el primero
-    final shown = [
-      ...topics.where(isImportantTopic),
-      ...topics.where((t) => !isImportantTopic(t)),
-    ];
+    final importantTopics = topics.where(isImportantTopic).toList();
+    final normalTopics = topics.where((t) => !isImportantTopic(t)).toList()
+      ..sort((a, b) {
+        final ai = _localTopicOrder.indexOf('${a['id']}');
+        final bi = _localTopicOrder.indexOf('${b['id']}');
+        final av = ai < 0 ? 1 << 30 : ai;
+        final bv = bi < 0 ? 1 << 30 : bi;
+        return av.compareTo(bv);
+      });
+    final shown = [...importantTopics, ...normalTopics];
+    void reorderTopics(int oldIndex, int newIndex) {
+      final fixed = importantTopics.length;
+      if (oldIndex < fixed || newIndex < fixed) return;
+      if (newIndex > oldIndex) newIndex--;
+      final reordered = List<Map<String, dynamic>>.of(normalTopics);
+      final moved = reordered.removeAt(oldIndex - fixed);
+      reordered.insert(newIndex - fixed, moved);
+      _localTopicOrder = reordered.map((t) => '${t['id']}').toList();
+      prefs.setStringList('topic_order_$room', _localTopicOrder);
+      setState(() {});
+    }
     return Scaffold(
       key: const ValueKey('home'),
       appBar: AppBar(
@@ -2249,9 +2291,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             )
-          : ListView.separated(
+          : ReorderableListView.builder(
+              buildDefaultDragHandles: false,
               itemCount: shown.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
+              onReorder: reorderTopics,
               itemBuilder: (c, i) {
                 final t = shown[i];
                 final id = t['id'] as String;
@@ -2269,18 +2312,32 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Text('${t['emoji']}', style: const TextStyle(fontSize: 20)),
                 );
                 return Blink(
+                  key: ValueKey('topic_${id}'),
                   active: level >= 2,
                   builder: (context, bt) => Container(
                     color: Color.lerp(
                         Colors.transparent, Colors.redAccent.withValues(alpha: 0.38), bt),
                     child: ListTile(
-                      leading: level >= 1
-                          ? Badge(
-                              label: const Text('!'),
-                              backgroundColor: Colors.redAccent,
-                              child: avatar,
-                            )
-                          : avatar,
+                      leading: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (i >= importantTopics.length)
+                            ReorderableDelayedDragStartListener(
+                              index: i,
+                              child: const Padding(
+                                padding: EdgeInsets.only(right: 5),
+                                child: Icon(Icons.drag_handle, color: Colors.white54),
+                              ),
+                            ),
+                          level >= 1
+                              ? Badge(
+                                  label: const Text('!'),
+                                  backgroundColor: Colors.redAccent,
+                                  child: avatar,
+                                )
+                              : avatar,
+                        ],
+                      ),
                       title: Text(
                         '${t['name']}',
                         style: level >= 1
@@ -3532,6 +3589,58 @@ class _ChatScreenState extends State<ChatScreen> {
   void _toggleSelect(String id) =>
       setState(() => selected.remove(id) ? null : selected.add(id));
 
+  Future<void> _copySelected() async {
+    final list = msgs.where((m) => selected.contains(m['id']) && m['kind'] == 'text').toList();
+    if (list.isEmpty) {
+      snack(context, 'Selecciona al menos un mensaje de texto para copiar');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(
+      text: list.map((m) => '${m['body'] ?? ''}').join('\\n'),
+    ));
+    if (mounted) snack(context, list.length == 1 ? 'Mensaje copiado' : '${list.length} mensajes copiados');
+  }
+
+  Future<void> _editSelected() async {
+    if (selected.length != 1) {
+      snack(context, 'Selecciona un único mensaje tuyo para editarlo');
+      return;
+    }
+    final matches = msgs.where((m) => selected.contains(m['id']));
+    if (matches.isEmpty) return;
+    final message = matches.first;
+    if (message['sender_id'] != deviceId || message['kind'] != 'text') {
+      snack(context, 'Solo puedes editar tus propios mensajes de texto');
+      return;
+    }
+    final controller = TextEditingController(text: '${message['body'] ?? ''}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Editar mensaje'),
+        content: TextField(controller: controller, autofocus: true, minLines: 1, maxLines: 5),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    final edited = controller.text.trim();
+    controller.dispose();
+    if (ok != true || edited.isEmpty || edited == message['body']) return;
+    try {
+      await sb.from('messages').update({'body': edited}).eq('id', message['id']);
+      if (mounted) setState(() {
+        final index = msgs.indexWhere((m) => m['id'] == message['id']);
+        if (index >= 0) msgs[index] = {...msgs[index], 'body': edited};
+        selected.clear();
+      });
+      if (mounted) snack(context, 'Mensaje editado');
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo editar el mensaje: $e');
+    }
+  }
+
   Future<void> _doDelete(List<Map<String, dynamic>> list) async {
     try {
       await deleteMessages(list);
@@ -4084,6 +4193,17 @@ class _ChatScreenState extends State<ChatScreen> {
                         ..addAll(msgs.map((m) => m['id'] as String));
                     }),
                   ),
+                  IconButton(
+                    tooltip: 'Copiar texto',
+                    icon: const Icon(Icons.copy),
+                    onPressed: _copySelected,
+                  ),
+                  if (selected.length == 1)
+                    IconButton(
+                      tooltip: 'Editar mensaje propio',
+                      icon: const Icon(Icons.edit),
+                      onPressed: _editSelected,
+                    ),
                   IconButton(
                     tooltip: 'Marcar como MUY importante',
                     icon: const Icon(Icons.priority_high, color: Colors.redAccent),
