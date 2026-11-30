@@ -76,10 +76,15 @@ insert into public.media_config (id) values (true) on conflict (id) do nothing;
 create table if not exists public.media_events (
   id uuid primary key default gen_random_uuid(),
   room_hash text not null references public.media_rooms(room_hash) on delete cascade,
-  event_type text not null check (event_type in ('storage_warning','cleanup_completed','uploads_paused')),
+  event_type text not null check (event_type in ('storage_warning','cleanup_completed','manual_cleanup_completed','uploads_paused')),
   details jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
+-- El borrado manual también emite su propio evento de finalización.
+alter table public.media_events drop constraint if exists media_events_event_type_check;
+alter table public.media_events add constraint media_events_event_type_check
+  check (event_type in ('storage_warning','cleanup_completed','manual_cleanup_completed','uploads_paused'));
+
 create index if not exists media_events_room_created_idx
   on public.media_events (room_hash, created_at desc);
 
