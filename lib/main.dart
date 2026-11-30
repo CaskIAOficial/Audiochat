@@ -102,22 +102,27 @@ String get myName => prefs.getString('name') ?? '';
 
 @pragma('vm:entry-point')
 Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   final data = message.data;
-  final messageId = data['message_id'] ?? '';
   final topicId = data['topic_id'] ?? '';
   final title = data['notification_title'] ?? 'Chat';
-  final body = data['notification_body'] ?? 'Mensaje nuevo';
-  if (messageId.isEmpty || topicId.isEmpty) return;
+  if (topicId.isEmpty) return;
+
+  final backgroundPrefs = await SharedPreferences.getInstance();
+  final countKey = 'notification_count_$topicId';
+  final count = (backgroundPrefs.getInt(countKey) ?? 0) + 1;
+  await backgroundPrefs.setInt(countKey, count);
+  final topicName = title.replaceFirst(RegExp(r'^❗\s*'), '');
 
   final backgroundNotifier = FlutterLocalNotificationsPlugin();
   await backgroundNotifier.initialize(const InitializationSettings(
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
   await backgroundNotifier.show(
-    _stableNotificationId(messageId),
+    _stableNotificationId(topicId),
     title,
-    body,
+    '$count ${count == 1 ? 'mensaje nuevo' : 'mensajes nuevos'} en $topicName',
     NotificationDetails(
       android: AndroidNotificationDetails(
         'mensajes',
@@ -126,7 +131,7 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
         importance: Importance.high,
         priority: Priority.high,
         groupKey: _notificationGroupKey(topicId),
-        setAsGroupSummary: false,
+        setAsGroupSummary: true,
       ),
     ),
   );
@@ -714,11 +719,19 @@ int _stableNotificationId(String value) {
 
 String _notificationGroupKey(String topicId) => 'audiochat-topic-$topicId';
 
-Future<void> notify(String title, String body, {required String topicId, required String messageId}) {
-  return notifier.show(
-    _stableNotificationId(messageId),
+Future<void> notifyTopicSummary(
+  String title, {
+  required String topicId,
+  required String topicName,
+  int addedMessages = 1,
+}) async {
+  final countKey = 'notification_count_$topicId';
+  final count = (prefs.getInt(countKey) ?? 0) + addedMessages;
+  await prefs.setInt(countKey, count);
+  await notifier.show(
+    _stableNotificationId(topicId),
     title,
-    body,
+    '$count ${count == 1 ? 'mensaje nuevo' : 'mensajes nuevos'} en $topicName',
     NotificationDetails(
       android: AndroidNotificationDetails(
         'mensajes',
@@ -727,7 +740,7 @@ Future<void> notify(String title, String body, {required String topicId, require
         importance: Importance.high,
         priority: Priority.high,
         groupKey: _notificationGroupKey(topicId),
-        setAsGroupSummary: false,
+        setAsGroupSummary: true,
       ),
     ),
   );
@@ -1482,7 +1495,22 @@ class _HomeScreenState extends State<HomeScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
     prefs.setInt('imp_remind', now);
-    notify('❗ Tema Importante', text, topicId: '${imp.first['id']}', messageId: 'important-reminder-$now');
+    unawaited(notifier.show(
+      _stableNotificationId('${imp.first['id']}'),
+      '❗ Tema Importante',
+      text,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          'mensajes',
+          'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos',
+          importance: Importance.high,
+          priority: Priority.high,
+          groupKey: _notificationGroupKey('${imp.first['id']}'),
+          setAsGroupSummary: true,
+        ),
+      ),
+    ));
   }
 
   // ── Peticiones de audios entre los dos móviles ──
@@ -1677,18 +1705,25 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     final data = sorted(raw);
     if (!firstLoad) {
+      final newByTopic = <String, int>{};
       for (final m in data.where((m) => !seen.contains(m['id']))) {
         if ((!_firebaseReady || _appInForeground) &&
             m['sender_id'] != deviceId &&
             m['topic_id'] != openTopicId &&
             m['important'] != true) {
-          final t = topics.where((t) => t['id'] == m['topic_id']);
-          final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
-          final preview = m['kind'] == 'audio'
-              ? '🎤 Ha enviado un mensaje de voz'
-              : '${m['body'] ?? 'Mensaje nuevo'}';
-          notify(chatName, '${m['sender_name']}: $preview', topicId: '${m['topic_id']}', messageId: '${m['id']}');
+          final id = '${m['topic_id']}';
+          newByTopic[id] = (newByTopic[id] ?? 0) + 1;
         }
+      }
+      for (final entry in newByTopic.entries) {
+        final t = topics.where((t) => t['id'] == entry.key);
+        final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
+        unawaited(notifyTopicSummary(
+          chatName,
+          topicId: entry.key,
+          topicName: chatName,
+          addedMessages: entry.value,
+        ));
       }
     } else if (!prefs.containsKey('heard')) {
       // Primera vez con esta versión: lo que ya había se da por visto
@@ -1709,10 +1744,11 @@ class _HomeScreenState extends State<HomeScreen> {
           if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
             final t = topics.where((t) => t['id'] == m['topic_id']);
             final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
-            final preview = m['kind'] == 'audio'
-                ? '🎤 Ha enviado un mensaje de voz'
-                : '${m['body'] ?? 'Mensaje nuevo'}';
-            notify('❗ $chatName', '${m['sender_name']}: $preview', topicId: '${m['topic_id']}', messageId: '${m['id']}');
+            unawaited(notifyTopicSummary(
+              '❗ $chatName',
+              topicId: '${m['topic_id']}',
+              topicName: chatName,
+            ));
           }
         }
       }
@@ -2520,6 +2556,8 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     openTopicId = topicId;
+    prefs.remove('notification_count_$topicId');
+    unawaited(notifier.cancel(_stableNotificationId(topicId)));
     outboxTick.addListener(_onOutbox);
     sub = sb
         .from('messages')
@@ -3521,8 +3559,16 @@ class _BubbleState extends State<Bubble> {
     } else if (p.state == PlayerState.paused) {
       await p.resume();
     } else {
-      // Se reproduce el archivo del móvil si existe; si no, desde internet
-      await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
+      // Reinicia el estado/fuente anterior: evita reutilizar una sesión antigua.
+      await p.stop();
+      try {
+        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
+      } catch (error) {
+        // Si la copia local todavía no se puede abrir, intenta la copia del servidor.
+        if (!hasLocal || url == null) rethrow;
+        await p.stop();
+        await p.play(UrlSource(url));
+      }
       await p.setPlaybackRate(speed);
     }
   }
@@ -3749,6 +3795,9 @@ class _BubbleState extends State<Bubble> {
                             child: SliderTheme(
                               data: SliderTheme.of(context).copyWith(
                                 trackHeight: 3,
+                                thumbColor: (isHeard(id) || playing)
+                                    ? Theme.of(context).colorScheme.primary
+                                    : Colors.grey,
                                 thumbShape: const RoundSliderThumbShape(
                                     enabledThumbRadius: 6),
                                 overlayShape: const RoundSliderOverlayShape(
