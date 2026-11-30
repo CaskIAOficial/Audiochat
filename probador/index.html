@@ -47,7 +47,7 @@
   <select id="topic"></select>
   <div id="log"></div>
   <div class="row"><input id="txt" placeholder="Escribe un mensaje"><button id="send" style="flex:0 0 90px;margin:0">Enviar</button></div>
-  <button id="rec">🎙 Mantén pulsado para grabar</button>
+  <button id="rec" type="button">🎙 Iniciar grabación</button>
   <div id="st"></div>
 </div>
 
@@ -116,22 +116,36 @@ $('send').onclick = async () => {
 };
 
 // Grabación con el micrófono del navegador
-let mr, chunks=[], t0=0, stream;
+let mr, chunks=[], t0=0, stream, recording=false, starting=false, uploading=false;
 async function startRec(){
+  if(starting || recording || uploading) return;
+  starting = true; $('rec').disabled = true;
   try{
     stream = await navigator.mediaDevices.getUserMedia({audio:true});
     mr = new MediaRecorder(stream); chunks=[];
-    mr.ondataavailable = e => chunks.push(e.data);
-    mr.onstop = upload; t0 = Date.now(); mr.start();
-    $('rec').classList.add('rec'); $('rec').textContent = '⏺ Grabando… suelta para enviar';
-  }catch(e){ status('No hay permiso de micrófono: '+e.message,'err'); }
+    mr.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+    mr.onstop = async () => {
+      recording = false;
+      if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+      $('rec').classList.remove('rec'); $('rec').textContent = '🎙 Iniciar grabación';
+      await upload();
+    };
+    t0 = Date.now(); mr.start(); recording = true;
+    $('rec').classList.add('rec'); $('rec').textContent = '⏹ Detener y enviar';
+    status('Grabando… pulsa de nuevo para detener');
+  }catch(e){
+    if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+    status('No hay permiso de micrófono: '+e.message,'err');
+  }finally{ starting=false; $('rec').disabled = false; }
 }
 function stopRec(){
-  if(mr && mr.state==='recording'){ mr.stop(); stream.getTracks().forEach(t=>t.stop()); }
-  $('rec').classList.remove('rec'); $('rec').textContent = '🎙 Mantén pulsado para grabar';
+  if(!recording || !mr || mr.state!=='recording') return;
+  $('rec').disabled = true;
+  try{ mr.stop(); }catch(e){ status('No se pudo detener la grabación: '+e.message,'err'); $('rec').disabled=false; }
 }
 async function upload(){
-  const ms = Date.now()-t0; if(ms<700){ status('Muy corto, no se envía'); return; }
+  const ms = Date.now()-t0; if(ms<700){ status('Muy corto, no se envía'); $('rec').disabled=false; return; }
+  if(uploading) return; uploading=true; $('rec').disabled=true;
   const type = (mr.mimeType||'audio/webm').split(';')[0];
   const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
   const blob = new Blob(chunks,{type});
@@ -142,11 +156,12 @@ async function upload(){
     await insertMsg({kind:'audio', audio_url: base+'/storage/v1/object/public/audios/'+path, duration_ms:ms, size_bytes:blob.size});
     status('Audio enviado','ok');
   }catch(e){ status('Error: '+e.message,'err'); }
+  finally{ uploading=false; $('rec').disabled=false; $('rec').classList.remove('rec'); $('rec').textContent='🎙 Iniciar grabación'; }
 }
-const r = $('rec');
-r.addEventListener('pointerdown', e=>{e.preventDefault(); startRec();});
-['pointerup','pointerleave','pointercancel'].forEach(ev=>r.addEventListener(ev, stopRec));
-r.addEventListener('contextmenu', e=>e.preventDefault());
+$('rec').addEventListener('click', () => {
+  if(starting || uploading) return;
+  if(recording) stopRec(); else startRec();
+});
 </script>
 </body>
 </html>
