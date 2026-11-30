@@ -122,3 +122,8 @@ create policy "borrar audios" on storage.objects
 drop policy if exists "leer audios" on storage.objects;
 create policy "leer audios" on storage.objects
   for select to anon using (bucket_id = 'audios');
+
+-- Responder a un mensaje concreto (deslizar) y tics de visto / escuchado
+alter table messages add column if not exists reply_to uuid;
+alter table messages add column if not exists seen_at timestamptz;
+alter table messages add column if not exists heard_at timestamptz;
