@@ -2469,7 +2469,11 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription? sub;
   Timer? timer;
   bool recording = false;
+  bool recordingPaused = false;
   int secs = 0;
+  String? previewPath;
+  bool previewPlaying = false;
+  AudioPlayer? previewPlayer;
   Map<String, dynamic>? replyTo; // mensaje al que se está respondiendo
   final _keys = <String, GlobalKey>{}; // para saltar a un mensaje concreto
   String? _hlId; // mensaje resaltado un momento
@@ -2548,9 +2552,17 @@ class _ChatScreenState extends State<ChatScreen> {
     sub?.cancel();
     timer?.cancel();
     _scroll.dispose();
+    previewPlayer?.dispose();
     rec.dispose();
     textC.dispose();
     super.dispose();
+  }
+
+  void _startRecordingClock() {
+    timer?.cancel();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => secs++);
+    });
   }
 
   Future<void> _startRec() async {
@@ -2560,7 +2572,9 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     final dir = await getTemporaryDirectory();
     final path = '${dir.path}/${DateTime.now().millisecondsSinceEpoch}.m4a';
-    // Calidad de voz: mono y 48 kbps (~0,35 MB por minuto)
+    secs = 0;
+    recordingPaused = false;
+    // Voz mono AAC optimizada para mensajes ligeros.
     await rec.start(
       const RecordConfig(
         encoder: AudioEncoder.aacLc,
@@ -2570,31 +2584,117 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
       path: path,
     );
-    secs = 0;
-    timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => secs++);
-    });
+    if (!mounted) return;
     setState(() => recording = true);
+    _startRecordingClock();
   }
 
-  Future<void> _stopRec({required bool send}) async {
+  Future<void> _discardRecording() async {
     timer?.cancel();
-    final path = await rec.stop();
+    try { await rec.cancel(); } catch (_) { try { await rec.stop(); } catch (_) {} }
+    if (mounted) {
+      setState(() {
+        recording = false;
+        recordingPaused = false;
+        secs = 0;
+      });
+    }
+  }
+
+  Future<void> _pauseRec() async {
+    if (!recording || recordingPaused) return;
+    await rec.pause();
+    timer?.cancel();
+    if (mounted) setState(() => recordingPaused = true);
+  }
+
+  Future<void> _resumeRec() async {
+    if (!recording || !recordingPaused) return;
+    await rec.resume();
+    if (mounted) setState(() => recordingPaused = false);
+    _startRecordingClock();
+  }
+
+  Future<void> _stopRec() async {
+    timer?.cancel();
     final duration = secs;
-    setState(() => recording = false);
+    final path = await rec.stop();
+    if (!mounted) return;
+    setState(() {
+      recording = false;
+      recordingPaused = false;
+    });
     if (path == null) return;
-    final file = File(path);
-    if (!send || duration < 1) {
-      try {
-        await file.delete();
-      } catch (_) {}
+    if (duration < 1) {
+      try { await File(path).delete(); } catch (_) {}
       return;
     }
-    // Se guarda en el móvil y se envía solo en cuanto haya internet
+    previewPlayer?.dispose();
+    previewPlayer = null;
+    setState(() {
+      previewPath = path;
+      previewPlaying = false;
+    });
+  }
+
+  Future<void> _togglePreview() async {
+    final path = previewPath;
+    if (path == null) return;
+    previewPlayer ??= AudioPlayer();
+    final p = previewPlayer!;
+    if (previewPlaying) {
+      await p.pause();
+      if (mounted) setState(() => previewPlaying = false);
+      return;
+    }
+    if (p.state == PlayerState.paused) {
+      await p.resume();
+    } else {
+      await p.play(DeviceFileSource(path));
+    }
+    if (mounted) setState(() => previewPlaying = true);
+    p.onPlayerComplete.first.then((_) {
+      if (mounted) setState(() => previewPlaying = false);
+    });
+  }
+
+  Future<void> _discardPreview() async {
+    timer?.cancel();
+    await previewPlayer?.stop();
+    await previewPlayer?.dispose();
+    previewPlayer = null;
+    final path = previewPath;
+    if (path != null) {
+      try { await File(path).delete(); } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        previewPath = null;
+        previewPlaying = false;
+        secs = 0;
+      });
+    }
+  }
+
+  Future<void> _sendPreview() async {
+    final path = previewPath;
+    if (path == null) return;
+    await previewPlayer?.stop();
+    await previewPlayer?.dispose();
+    previewPlayer = null;
+    final duration = secs;
+    final file = File(path);
     try {
+      // Un único archivo de audio por mensaje; se conserva el envío en segundo plano.
       final rid = replyTo?['id'] as String?;
       await enqueueAudio(topicId, file, duration * 1000, replyTo: rid);
-      if (mounted) setState(() => replyTo = null);
+      if (!mounted) return;
+      setState(() {
+        previewPath = null;
+        previewPlaying = false;
+        replyTo = null;
+        secs = 0;
+      });
     } catch (e) {
       if (mounted) snack(context, 'No se pudo guardar el audio: $e');
     }
@@ -3047,19 +3147,56 @@ class _ChatScreenState extends State<ChatScreen> {
             ? Row(
                 children: [
                   IconButton(
-                    onPressed: () => _stopRec(send: false),
+                    tooltip: 'Cancelar grabación',
+                    onPressed: _discardRecording,
                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                   ),
-                  const Icon(Icons.fiber_manual_record, color: Colors.red, size: 14),
+                  Icon(
+                    recordingPaused ? Icons.pause_circle_filled : Icons.fiber_manual_record,
+                    color: recordingPaused ? Colors.orangeAccent : Colors.red,
+                    size: 16,
+                  ),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('Grabando… ${fmt(secs)}')),
+                  Expanded(
+                    child: Text(recordingPaused
+                        ? 'Grabación pausada · ${fmt(secs)}'
+                        : 'Grabando… ${fmt(secs)}'),
+                  ),
+                  IconButton(
+                    tooltip: recordingPaused ? 'Reanudar' : 'Pausar',
+                    onPressed: recordingPaused ? _resumeRec : _pauseRec,
+                    icon: Icon(recordingPaused ? Icons.mic : Icons.pause),
+                  ),
                   IconButton.filled(
-                    onPressed: () => _stopRec(send: true),
-                    icon: const Icon(Icons.send),
+                    tooltip: 'Escuchar antes de enviar',
+                    onPressed: _stopRec,
+                    icon: const Icon(Icons.stop),
                   ),
                 ],
               )
-            : Row(
+            : previewPath != null
+                ? Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Descartar audio',
+                        onPressed: _discardPreview,
+                        icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                      ),
+                      IconButton(
+                        tooltip: previewPlaying ? 'Pausar vista previa' : 'Escuchar vista previa',
+                        onPressed: _togglePreview,
+                        icon: Icon(previewPlaying ? Icons.pause_circle : Icons.play_circle),
+                        iconSize: 32,
+                      ),
+                      Expanded(child: Text('Vista previa · ${fmt(secs)}')),
+                      IconButton.filled(
+                        tooltip: 'Enviar audio',
+                        onPressed: _sendPreview,
+                        icon: const Icon(Icons.send),
+                      ),
+                    ],
+                  )
+                : Row(
                 children: [
                   Expanded(
                     child: TextField(
