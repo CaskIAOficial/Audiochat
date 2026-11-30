@@ -36,6 +36,11 @@ Tienes que hacer 3 cosas, una sola vez.
 
 ## Límites a tener en cuenta
 
-- **Notificaciones**: funcionan mientras la app esté abierta o en segundo plano reciente. Si Android la cierra del todo, no avisará hasta que la abras. Las notificaciones push "de verdad" requieren Firebase (se puede añadir después).
+- **Notificaciones**: con Firebase y el webhook de Supabase configurados siguiendo [`PUSH_SETUP.md`](PUSH_SETUP.md), los mensajes también llegan mediante push cuando la app está en segundo plano o cerrada. Cada móvil se registra automáticamente.
 - **Privacidad**: quien conozca tu código secreto puede entrar a la sala, así que usa uno largo y no lo compartas. Los audios están en un almacenamiento con enlaces públicos pero impredecibles.
 - El plan gratuito de Supabase da 1 GB de audios; si se llena, se pueden borrar los antiguos desde el panel.
+
+
+## Notificaciones push
+
+Consulta [`PUSH_SETUP.md`](PUSH_SETUP.md) para completar una sola vez la configuración de Firebase y Supabase necesaria para enviar notificaciones push a los dispositivos de la sala.
