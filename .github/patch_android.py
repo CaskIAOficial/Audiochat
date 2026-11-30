@@ -146,3 +146,47 @@ write_tone("audiochat_important.wav", [(1046, 0.12), (0, 0.05), (1318, 0.16), (0
 write_tone("audiochat_topic_important.wav", [(659, 0.18), (0, 0.08), (784, 0.18), (0, 0.08), (988, 0.32)])
 write_tone("audiochat_buzzer.wav", [(392, 0.18), (0, 0.05), (392, 0.18), (0, 0.05), (523, 0.22), (0, 0.05), (659, 0.28)])
 print("Tonos urgentes generados en", raw)
+
+
+# 5) Puente nativo para abrir los ajustes de sonido de un canal Android.
+# El usuario puede escoger cualquiera de los tonos del sistema para cada canal.
+activity = pathlib.Path("android/app/src/main/kotlin/com/amigos/audio_chat/MainActivity.kt")
+activity.parent.mkdir(parents=True, exist_ok=True)
+activity.write_text('''package com.amigos.audio_chat
+
+import android.content.Intent
+import android.provider.Settings
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/notification_settings")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "openChannelSettings") {
+                    val channelId = call.argument<String>("channelId")
+                    if (channelId.isNullOrBlank()) {
+                        result.error("INVALID_CHANNEL", "Falta el identificador del canal", null)
+                    } else {
+                        try {
+                            val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("OPEN_SETTINGS_FAILED", error.message, null)
+                        }
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+}
+''', encoding="utf-8")
+print("Ajustes nativos de tonos Android configurados:", activity)
