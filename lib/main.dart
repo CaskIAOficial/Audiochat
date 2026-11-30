@@ -2223,7 +2223,11 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
-                  builder: (_) => SettingsScreen(onRefresh: widget.onLogout)),
+                  builder: (_) => SettingsScreen(
+                    onRefresh: widget.onLogout,
+                    messages: messages,
+                    retention: retention,
+                  )),
             ).then((_) {
               if (mounted) setState(() {});
             }),
