@@ -93,8 +93,8 @@ String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
 bool storageDeleteBlocked = false; // falta el permiso de borrado en Supabase
 bool _firebaseReady = false;
+bool _appInForeground = true;
 StreamSubscription<String>? _fcmTokenSubscription;
-StreamSubscription<RemoteMessage>? _fcmForegroundSubscription;
 
 SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
@@ -1171,12 +1171,6 @@ Future<void> main() async {
     } catch (e) {
       debugPrint('Audiochat: no se pudo solicitar permiso FCM: $e');
     }
-    _fcmForegroundSubscription ??= FirebaseMessaging.onMessage.listen((message) {
-      final notification = message.notification;
-      if (notification != null) {
-        unawaited(notify(notification.title ?? 'Audiochat', notification.body ?? 'Mensaje nuevo'));
-      }
-    });
     unawaited(registerCurrentDeviceForPush());
   }
   runApp(const App());
@@ -1207,6 +1201,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   // Al volver a la app se intenta enviar lo que quedó pendiente
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appInForeground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       flushOutbox();
       flushReceipts();
@@ -1643,7 +1638,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final data = sorted(raw);
     if (!firstLoad) {
       for (final m in data.where((m) => !seen.contains(m['id']))) {
-        if (!_firebaseReady && m['sender_id'] != deviceId && m['topic_id'] != openTopicId) {
+        if ((!_firebaseReady || _appInForeground) && m['sender_id'] != deviceId && m['topic_id'] != openTopicId) {
           final t = topics.where((t) => t['id'] == m['topic_id']);
           final label = t.isEmpty ? '' : ' · ${t.first['emoji']} ${t.first['name']}';
           notify(
@@ -1668,7 +1663,7 @@ class _HomeScreenState extends State<HomeScreen> {
             m['sender_id'] != deviceId &&
             !_impSeen.contains(mid)) {
           _impSeen.add(mid);
-          if (!_firebaseReady && m['topic_id'] != openTopicId) {
+          if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
             notify(
               '❗ MUY IMPORTANTE · ${m['sender_name']}',
               m['kind'] == 'audio' ? '🎤 Audio muy importante' : '${m['body'] ?? ''}',
