@@ -2711,7 +2711,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final first = await confirm(
       context,
       '¿Borrar todos los datos?',
-      'Se eliminarán todos los mensajes, temas y datos de Audiochat, los audios y las fotos/vídeos de ambas nubes, y los archivos descargados en ESTE móvil. Los móviles de tus amigos conservarán sus copias locales; no podemos borrarlas a distancia.\n\nEsta operación no se puede deshacer.',
+      'Se eliminarán los mensajes, temas y archivos guardados en las dos nubes. Ningún archivo descargado ni ningún otro dato guardado en ESTE móvil se borrará. Los demás móviles también conservarán sus propias copias locales.\n\nEsta operación no se puede deshacer.',
       yes: 'Continuar',
       no: 'Cancelar',
     );
@@ -2777,25 +2777,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         throw Exception('El servidor no ha confirmado el borrado completo.');
       }
 
-      final dir = await audioDir();
-      for (final entity in dir.listSync()) {
-        try {
-          await entity.delete(recursive: true);
-        } catch (_) {}
-      }
-      await mediaService.clearLocalMedia();
-      localIds.clear();
-      localTick.value++;
-      _heard.clear();
-      _receipts.clear();
-      _outbox.clear();
-      await prefs.remove('heard');
-      await prefs.remove('receipts');
-      await prefs.remove('outbox');
-      await prefs.remove('req_seen');
-      await prefs.remove('imp_remind');
-      await prefs.remove('device_topics');
-      await loadLocalIds();
+      // Este botón solo borra datos remotos. No elimina archivos, colas,
+      // preferencias ni descargas guardadas en el almacenamiento del móvil.
+      // Las copias locales permanecen aunque los mensajes remotos desaparezcan.
 
       // El registro de notificaciones también se ha limpiado en el servidor.
       // Volvemos a registrar este móvil; los demás se registrarán al abrir la app.
@@ -2967,7 +2951,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
               ),
               subtitle: const Text(
-                'Elimina todos los chats y archivos de las dos nubes, y las copias locales de este móvil. Los archivos descargados en otros móviles no se pueden borrar a distancia. Requiere dos confirmaciones.',
+                'Elimina todos los chats y archivos de las dos nubes. Conserva todos los archivos y datos guardados en este móvil y en los demás dispositivos. Requiere dos confirmaciones.',
               ),
               enabled: !busy,
               onTap: _resetEverything,
