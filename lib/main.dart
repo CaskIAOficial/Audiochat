@@ -118,10 +118,24 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
   final alertType = data['alert_type'] ?? 'message';
-  if (alertType == 'important' || alertType == 'buzz') {
+  if (alertType == 'important' || alertType == 'topic_important' || alertType == 'buzz') {
     final isBuzz = alertType == 'buzz';
-    final channelId = isBuzz ? 'audiochat_buzzer_v2' : 'audiochat_important_v2';
-    final channelName = isBuzz ? 'Zumbador' : 'Muy importantes';
+    final isTopicImportant = alertType == 'topic_important';
+    final channelId = isBuzz
+        ? 'audiochat_buzzer_v3'
+        : isTopicImportant
+            ? 'audiochat_topic_important_v3'
+            : 'audiochat_important_v3';
+    final channelName = isBuzz
+        ? 'Zumbador'
+        : isTopicImportant
+            ? 'Tema Importante'
+            : 'Mensajes MUY IMPORTANTES';
+    final soundName = isBuzz
+        ? 'audiochat_buzzer'
+        : isTopicImportant
+            ? 'audiochat_topic_important'
+            : 'audiochat_important';
     await backgroundNotifier.show(
       _stableNotificationId(data['alert_id'] ?? '${topicId}_$alertType'),
       title,
@@ -132,12 +146,13 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
           channelName,
           channelDescription: isBuzz
               ? 'Avisos urgentes para entrar en un tema'
-              : 'Mensajes y avisos muy importantes',
+              : isTopicImportant
+                  ? 'Avisos del tema Importante'
+                  : 'Mensajes marcados como muy importantes',
           importance: Importance.max,
           priority: Priority.max,
           category: AndroidNotificationCategory.alarm,
-          sound: RawResourceAndroidNotificationSound(
-              isBuzz ? 'audiochat_buzzer' : 'audiochat_important'),
+          sound: RawResourceAndroidNotificationSound(soundName),
           playSound: true,
           ticker: title,
         ),
@@ -761,8 +776,22 @@ Future<void> showSpecialAlert({
   required String body,
 }) async {
   final isBuzz = alertType == 'buzz';
-  final channelId = isBuzz ? 'audiochat_buzzer_v2' : 'audiochat_important_v2';
-  final channelName = isBuzz ? 'Zumbador' : 'Muy importantes';
+  final isTopicImportant = alertType == 'topic_important';
+  final channelId = isBuzz
+      ? 'audiochat_buzzer_v3'
+      : isTopicImportant
+          ? 'audiochat_topic_important_v3'
+          : 'audiochat_important_v3';
+  final channelName = isBuzz
+      ? 'Zumbador'
+      : isTopicImportant
+          ? 'Tema Importante'
+          : 'Mensajes MUY IMPORTANTES';
+  final soundName = isBuzz
+      ? 'audiochat_buzzer'
+      : isTopicImportant
+          ? 'audiochat_topic_important'
+          : 'audiochat_important';
   await notifier.show(
     _stableNotificationId(alertId),
     title,
@@ -773,12 +802,13 @@ Future<void> showSpecialAlert({
         channelName,
         channelDescription: isBuzz
             ? 'Avisos urgentes para entrar en un tema'
-            : 'Mensajes y avisos muy importantes',
+            : isTopicImportant
+                ? 'Avisos del tema Importante'
+                : 'Mensajes marcados como muy importantes',
         importance: Importance.max,
         priority: Priority.max,
         category: AndroidNotificationCategory.alarm,
-        sound: RawResourceAndroidNotificationSound(
-            isBuzz ? 'audiochat_buzzer' : 'audiochat_important'),
+        sound: RawResourceAndroidNotificationSound(soundName),
         playSound: true,
         ticker: title,
       ),
@@ -1301,9 +1331,9 @@ Future<void> main() async {
   );
   await androidNotifications?.createNotificationChannel(
     AndroidNotificationChannel(
-      'audiochat_important_v2',
-      'Muy importantes',
-      description: 'Mensajes y avisos muy importantes',
+      'audiochat_important_v3',
+      'Mensajes MUY IMPORTANTES',
+      description: 'Mensajes marcados como muy importantes',
       importance: Importance.max,
       playSound: true,
       sound: const RawResourceAndroidNotificationSound('audiochat_important'),
@@ -1311,7 +1341,17 @@ Future<void> main() async {
   );
   await androidNotifications?.createNotificationChannel(
     AndroidNotificationChannel(
-      'audiochat_buzzer_v2',
+      'audiochat_topic_important_v3',
+      'Tema Importante',
+      description: 'Avisos del tema Importante',
+      importance: Importance.max,
+      playSound: true,
+      sound: const RawResourceAndroidNotificationSound('audiochat_topic_important'),
+    ),
+  );
+  await androidNotifications?.createNotificationChannel(
+    AndroidNotificationChannel(
+      'audiochat_buzzer_v3',
       'Zumbador',
       description: 'Avisos urgentes para entrar en un tema',
       importance: Importance.max,
@@ -1335,7 +1375,7 @@ Future<void> main() async {
     FirebaseMessaging.onMessage.listen((message) {
       final data = message.data;
       final alertType = data['alert_type'];
-      if (alertType == 'buzz' || alertType == 'important') {
+      if (alertType == 'buzz' || alertType == 'important' || alertType == 'topic_important') {
         unawaited(showSpecialAlert(
           alertType: alertType!,
           alertId: data['alert_id'] ?? '${data['topic_id']}_$alertType',
@@ -1653,7 +1693,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
     prefs.setInt('imp_remind', now);
     unawaited(showSpecialAlert(
-      alertType: 'important',
+      alertType: 'topic_important',
       alertId: 'important-reminder-$now',
       topicId: '${imp.first['id']}',
       title: '❗ MUY IMPORTANTE · Tema Importante',
@@ -1901,7 +1941,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 ? '🎤 Ha enviado un mensaje de voz'
                 : '${m['sender_name']}: ${m['body'] ?? 'Mensaje muy importante'}';
             unawaited(showSpecialAlert(
-              alertType: 'important',
+              alertType: (topicRows.isNotEmpty && isImportantTopic(topicRows.first))
+                  ? 'topic_important'
+                  : 'important',
               alertId: mid,
               topicId: '${m['topic_id']}',
               title: '❗ MUY IMPORTANTE · $chatName',
