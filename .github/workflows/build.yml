@@ -61,7 +61,7 @@ jobs:
           BUILD_NUMBER=$((LATEST_NUMBER + 1))
           echo "Preparando Audiochat v$BUILD_NUMBER"
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
-          flutter build apk --release \
+          flutter build apk --release --build-number="$BUILD_NUMBER" \
             --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
