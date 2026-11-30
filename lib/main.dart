@@ -2539,6 +2539,95 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _clearRemoteAudios() async {
+    final online = widget.messages
+        .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
+        .toList();
+    final first = await confirm(
+      context,
+      '¿Borrar audios de la nube?',
+      'Se eliminarán únicamente las copias de los audios guardadas en Supabase. '
+          'Los mensajes permanecerán en los chats para las dos personas. '
+          'Cada móvil podrá seguir reproduciendo los audios que ya tenga descargados localmente. '
+          'Si un audio no está guardado en un móvil, ese móvil ya no podrá descargarlo después. '
+          '\n\nEsta operación no se puede deshacer.',
+      yes: 'Continuar',
+      no: 'Cancelar',
+    );
+    if (!first || !mounted) return;
+    final controller = TextEditingController();
+    final typed = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirmar borrado de audios'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Escribe exactamente: BORRAR AUDIOS DE LA NUBE'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'BORRAR AUDIOS DE LA NUBE',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Sí, borrar audios'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (typed == null || !mounted) return;
+    if (typed != 'BORRAR AUDIOS DE LA NUBE') {
+      snack(context, 'El texto no coincide. No se ha borrado nada.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      busyText = 'Borrando audios de la nube…';
+    });
+    try {
+      final paths = online
+          .map((m) => (m['audio_url'] as String).split('/audios/').last)
+          .toSet()
+          .toList();
+      for (var i = 0; i < paths.length; i += 100) {
+        final batch = paths.sublist(i, min(i + 100, paths.length));
+        await sb.storage.from('audios').remove(batch);
+      }
+      final ids = online.map((m) => m['id'] as String).toList();
+      for (var i = 0; i < ids.length; i += 50) {
+        await sb.from('messages').update({'audio_url': null})
+            .inFilter('id', ids.sublist(i, min(i + 50, ids.length)));
+      }
+      storageDeleteBlocked = false;
+      widget.onRefresh();
+      if (mounted) snack(
+        context,
+        'Borrado completado: ${paths.length} audios de la nube. '
+        'Los mensajes y las copias locales se conservan.',
+      );
+    } catch (e) {
+      storageDeleteBlocked = true;
+      if (mounted) snack(context, 'No se pudieron borrar los audios: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> _clearRemoteMedia() async {
     final first = await confirm(
       context,
@@ -2622,7 +2711,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final first = await confirm(
       context,
       '¿Borrar todos los datos?',
-      'Se eliminarán de Supabase todos los mensajes, temas, solicitudes, registros de dispositivos y audios guardados en el servidor. También se borrarán los audios guardados en ESTE móvil. No se pueden borrar las copias que tus amigos ya tengan en sus teléfonos.\n\nEsta operación no se puede deshacer.',
+      'Se eliminarán todos los mensajes, temas y datos de Audiochat, los audios y las fotos/vídeos de ambas nubes, y los archivos descargados en ESTE móvil. Los móviles de tus amigos conservarán sus copias locales; no podemos borrarlas a distancia.\n\nEsta operación no se puede deshacer.',
       yes: 'Continuar',
       no: 'Cancelar',
     );
@@ -2672,9 +2761,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       busy = true;
-      busyText = 'Borrando datos y archivos del servidor…';
+      busyText = 'Borrando chats, audios y multimedia de la nube…';
     });
     try {
+      // Primero vaciamos la nube multimedia de esta sala. Si falla, no
+      // continuamos con el borrado de chats para evitar un reset parcial.
+      await mediaService.deleteAllRemote(room, deviceId);
       final response = await sb.functions.invoke(
         'reset-audiochat',
         body: {'device_id': deviceId, 'confirmation': 'BORRAR TODO'},
@@ -2691,6 +2783,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           await entity.delete(recursive: true);
         } catch (_) {}
       }
+      await mediaService.clearLocalMedia();
       localIds.clear();
       localTick.value++;
       _heard.clear();
@@ -2781,6 +2874,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListTile(
               leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
               title: const Text(
+                'Borrar audios de la nube',
+                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Elimina solo las copias remotas. Los mensajes y los audios descargados en cada móvil se conservan. Requiere dos confirmaciones.',
+              ),
+              enabled: !busy,
+              onTap: _clearRemoteAudios,
+            ),
+          ),
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.08),
+              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.55)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
+              title: const Text(
                 'Borrar fotos y vídeos de la nube',
                 style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
               ),
@@ -2854,7 +2967,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
               ),
               subtitle: const Text(
-                'Vacía todos los chats y audios de Supabase y los audios de este móvil. Requiere dos confirmaciones.',
+                'Elimina todos los chats y archivos de las dos nubes, y las copias locales de este móvil. Los archivos descargados en otros móviles no se pueden borrar a distancia. Requiere dos confirmaciones.',
               ),
               enabled: !busy,
               onTap: _resetEverything,
