@@ -108,9 +108,11 @@ async function scheduledCleanup() {
   return { ...result, used_after_bytes: after };
 }
 
-async function cleanupOldest() {
+async function cleanupOldest(requiredBytes?: number) {
   const before = await usedBytes();
-  const targetBytes = Math.ceil(before * 0.5);
+  // En una subida prioritaria solo liberar el espacio que falta. La limpieza
+  // programada conserva su objetivo de liberar aproximadamente el 50 %.
+  const targetBytes = Math.max(0, Math.ceil(requiredBytes ?? before * 0.5));
   if (targetBytes <= 0) return { before, freed: 0, deleted: 0 };
 
   const { data: items, error } = await admin.from("media_items")
@@ -243,7 +245,7 @@ Deno.serve(async (req: Request) => {
       const kind = req.headers.get("x-audiochat-kind") ?? "";
       const mime = (req.headers.get("x-audiochat-mime") ?? "").toLowerCase().split(";")[0].trim();
       const sender = (req.headers.get("x-audiochat-sender") ?? "Usuario").slice(0, 80);
-      const duration = Number(req.headers.get("x-audiochat-duration-ms, x-media-cron-token") ?? 0);
+      const duration = Number(req.headers.get("x-audiochat-duration-ms") ?? 0);
       if (!/^[0-9a-f-]{36}$/i.test(topicId) || !/^[0-9a-f-]{36}$/i.test(mediaId) ||
           !["photo", "video"].includes(kind) || !ALLOWED.has(mime) ||
           (kind === "photo" && !mime.startsWith("image/")) ||
@@ -259,12 +261,14 @@ Deno.serve(async (req: Request) => {
       if (configError) throw configError;
       let used = await usedBytes();
       if (config.uploads_paused || used + bytes.length > Number(config.quota_bytes)) {
-        const result = await cleanupOldest();
+        // La subida actual tiene prioridad: retirar únicamente los elementos
+        // más antiguos que ya estén descargados y confirmados por ambos móviles.
+        const result = await cleanupOldest(Math.max(0, used + bytes.length - Number(config.quota_bytes)));
         used = await usedBytes();
         if (used + bytes.length > Number(config.quota_bytes)) {
           await admin.from("media_config").update({ uploads_paused: true, updated_at: new Date().toISOString() }).eq("id", true);
           await emitToRooms("uploads_paused", { used_bytes: used, quota_bytes: Number(config.quota_bytes) });
-          return json({ error: "Almacenamiento lleno. Las nuevas subidas están pausadas para evitar cargos.", cleanup: result }, 507);
+          return json({ error: "Almacenamiento lleno o pendiente de confirmación en el otro móvil. El archivo queda en la cola local y se reintentará automáticamente.", cleanup: result }, 507);
         }
       }
 
