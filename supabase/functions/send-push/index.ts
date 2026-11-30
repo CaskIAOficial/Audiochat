@@ -148,7 +148,7 @@ Deno.serve(async (req) => {
               android: {
                 priority: "HIGH",
                 notification: {
-                  channel_id: isImportant ? "audiochat_important_v1" : "mensajes",
+                  channel_id: isImportant ? "audiochat_important_v2" : "mensajes",
                   sound: isImportant ? "audiochat_important" : "default",
                 },
               },
