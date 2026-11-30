@@ -1,65 +1,51 @@
 # Activar las notificaciones push de Audiochat
 
-La APK ya incluye Firebase Messaging y registra cada instalación automáticamente. Para que el servidor pueda enviar notificaciones cuando la aplicación está cerrada, hay que completar **una sola vez** la configuración de Supabase y Firebase.
+La integración Android y las dos Edge Functions ya están añadidas al repositorio. En el proyecto Supabase **audiochat** ya se ha aplicado la protección de la tabla `push_tokens` y se han desplegado:
 
-## 1. Aplicar la tabla de dispositivos en Supabase
+- `register-device`: registra o retira el token del dispositivo.
+- `send-push`: envía el mensaje por Firebase Cloud Messaging.
 
-1. Abre tu proyecto de Supabase.
-2. Entra en **SQL Editor → New query**.
-3. Copia y ejecuta el contenido completo de `supabase_push_setup.sql`.
+## 1. Añadir la credencial privada de Firebase
 
-La tabla guarda los tokens FCM por sala y dispositivo. No se permite que los clientes anon/authenticated lean esos tokens.
-
-## 2. Crear la clave privada de servidor de Firebase
-
-1. Abre Firebase Console y selecciona el proyecto **audiochat-25a04**.
-2. Ve a **Configuración del proyecto → Cuentas de servicio**.
+1. Abre Firebase Console y selecciona **audiochat-25a04**.
+2. Entra en **Configuración del proyecto → Cuentas de servicio**.
 3. Pulsa **Generar nueva clave privada** y descarga el JSON.
-4. En Google Cloud Console, comprueba que la **Firebase Cloud Messaging API (HTTP v1)** está habilitada.
+4. En Supabase, abre el proyecto **audiochat** → **Edge Functions → Secrets**.
+5. Crea un secreto llamado exactamente `FIREBASE_SERVICE_ACCOUNT`.
+6. Pega como valor el contenido JSON completo del archivo descargado y guarda.
 
-**Importante:** este JSON de cuenta de servicio es una credencial privada. No lo subas a GitHub, no lo incluyas en la APK y no lo compartas por el chat.
+**No envíes este archivo por el chat, no lo subas a GitHub y no lo incluyas en la APK.** Es una credencial privada del servidor. Comprueba también en Google Cloud Console que **Firebase Cloud Messaging API (HTTP v1)** está habilitada para el proyecto.
 
-## 3. Desplegar las dos Edge Functions
+## 2. Crear el webhook de mensajes
 
-Instala e inicia sesión en Supabase CLI en tu ordenador. Desde la carpeta del repositorio ejecuta:
+En Supabase → **Database → Webhooks**, crea un webhook:
 
-```bash
-supabase link --project-ref TU_PROJECT_REF
-supabase functions deploy register-device
-supabase functions deploy send-push
-supabase secrets set FIREBASE_SERVICE_ACCOUNT="$(cat RUTA/AL/service-account.json)"
-```
+- Nombre: `audiochat-send-push`
+- Tabla: `public.messages`
+- Evento: `INSERT`
+- Tipo de destino: Edge Function
+- Función: `send-push`
 
-- `TU_PROJECT_REF` es el identificador del proyecto Supabase (no el nombre de Firebase).
-- Sustituye la ruta por la ubicación del JSON privado descargado en el paso 2.
-- Supabase proporciona a las funciones `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY`; no pongas esas claves en la aplicación.
+La función tiene la verificación JWT activada. Si el panel solicita encabezados, añade:
 
-## 4. Conectar los mensajes con la función de envío
+- Nombre: `Authorization`
+- Valor: `Bearer <SERVICE_ROLE_KEY_DE_SUPABASE>`
 
-En el panel de Supabase:
+Sustituye el marcador por la clave `service_role` del proyecto Supabase (Settings → API Keys, sección Legacy API keys). Guárdala únicamente en el panel de Supabase; nunca la publiques ni la introduzcas en la APK o en GitHub.
 
-1. Abre **Database → Webhooks** y crea un webhook.
-2. Nombre: `audiochat-send-push`.
-3. Tabla: `public.messages`; evento: **INSERT**.
-4. Tipo/destino: **Supabase Edge Function** `send-push`.
-5. Si el panel solicita autorización, añade el encabezado:
-   - `Authorization`: `Bearer TU_SUPABASE_SERVICE_ROLE_KEY`
+## 3. Compilar e instalar la APK
 
-El encabezado debe contener la clave service_role del proyecto Supabase. Guárdala solo en el panel de Supabase; nunca en el repositorio ni en la APK.
+El workflow **Compilar APK** se ejecuta en el Pull Request. Cuando termine correctamente y se integre el cambio, se publicará la APK desde GitHub Releases.
 
-## 5. Comprobarlo
+Instala la misma APK en dos móviles, permite las notificaciones de Android y entra en ambos con el mismo código de sala. Al enviar un mensaje desde uno, el otro debe recibir la notificación incluso si Audiochat está en segundo plano o cerrada.
 
-1. Ejecuta el workflow **Compilar APK** en GitHub y espera a que termine correctamente.
-2. Instala la nueva APK en dos móviles y permite las notificaciones cuando Android lo pregunte.
-3. Entra en ambos con el mismo código de sala.
-4. Envía un mensaje desde uno. El otro móvil debe recibir la notificación incluso con Audiochat en segundo plano o cerrada.
+## Cómo funciona
 
-Cada instalación obtiene su propio token FCM automáticamente. El token se vuelve a registrar cuando Firebase lo renueva y al entrar en la sala. Al cambiar de sala, la instalación se desregistra de la anterior.
+- Cada instalación obtiene su token FCM automáticamente.
+- El token se registra en `push_tokens` al entrar en la sala y se actualiza cuando Firebase lo renueva.
+- Al salir de la sala se elimina el registro de ese dispositivo.
+- El servidor envía la notificación a los demás dispositivos de la misma sala, sin notificarse a sí mismo.
+- Los tokens que Firebase marque como no registrados se eliminan automáticamente.
 
-## Seguridad y alcance
+Si no configuras el secreto de Firebase y el webhook, el chat seguirá funcionando, pero las notificaciones push con la aplicación cerrada no estarán activas.
 
-- El token FCM no se consulta desde la aplicación; solo lo gestionan las Edge Functions con la clave de servidor.
-- La notificación se envía a los dispositivos de la misma sala, excepto al dispositivo que envió el mensaje.
-- Los tokens que Firebase marque como no registrados se eliminan.
-- El código de sala sigue siendo la credencial compartida de acceso que ya utiliza Audiochat. Quien conozca ese código puede entrar en la sala, igual que antes.
-- Si no se completa la configuración de servidor de esta guía, el chat sigue funcionando, pero las notificaciones push con la app cerrada no estarán activas.
