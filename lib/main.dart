@@ -2847,46 +2847,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
           _storageSection(),
-          Container(
-            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            decoration: BoxDecoration(
-              color: Colors.red.withValues(alpha: 0.08),
-              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.55)),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: ListTile(
-              leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
-              title: const Text(
-                'Borrar audios de la nube',
-                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
-              ),
-              subtitle: const Text(
-                'Elimina solo las copias remotas. Los mensajes y los audios descargados en cada móvil se conservan. Requiere dos confirmaciones.',
-              ),
-              enabled: !busy,
-              onTap: _clearRemoteAudios,
-            ),
-          ),
-          Container(
-            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            decoration: BoxDecoration(
-              color: Colors.red.withValues(alpha: 0.08),
-              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.55)),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: ListTile(
-              leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
-              title: const Text(
-                'Borrar fotos y vídeos de la nube',
-                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
-              ),
-              subtitle: const Text(
-                'Vacía el almacenamiento multimedia remoto. Conserva las copias de ambos móviles y las subidas pendientes. Requiere dos confirmaciones.',
-              ),
-              enabled: !busy,
-              onTap: _clearRemoteMedia,
-            ),
-          ),
           ListTile(
             leading: const Icon(Icons.phone_android),
             title: const Text('Guardado en este móvil'),
@@ -2936,6 +2896,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: _logout,
           ),
           const Divider(height: 32),
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.08),
+              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.55)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
+              title: const Text(
+                'Borrar audios de la nube',
+                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Elimina solo las copias remotas. Los mensajes y los audios descargados en cada móvil se conservan. Requiere dos confirmaciones.',
+              ),
+              enabled: !busy,
+              onTap: _clearRemoteAudios,
+            ),
+          ),
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.08),
+              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.55)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
+              title: const Text(
+                'Borrar fotos y vídeos de la nube',
+                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Vacía el almacenamiento multimedia remoto. Conserva las copias de ambos móviles y las subidas pendientes. Requiere dos confirmaciones.',
+              ),
+              enabled: !busy,
+              onTap: _clearRemoteMedia,
+            ),
+          ),
           Container(
             margin: const EdgeInsets.fromLTRB(12, 4, 12, 18),
             decoration: BoxDecoration(
