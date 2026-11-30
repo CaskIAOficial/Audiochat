@@ -113,7 +113,7 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
   final countKey = 'notification_count_$topicId';
   final count = (backgroundPrefs.getInt(countKey) ?? 0) + 1;
   await backgroundPrefs.setInt(countKey, count);
-  final topicName = title.replaceFirst(RegExp(r'^❗\\s*'), '');
+  final topicName = title.replaceFirst(RegExp(r'^❗\s*'), '');
 
   final backgroundNotifier = FlutterLocalNotificationsPlugin();
   await backgroundNotifier.initialize(const InitializationSettings(
@@ -1495,7 +1495,22 @@ class _HomeScreenState extends State<HomeScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
     prefs.setInt('imp_remind', now);
-    notify('❗ Tema Importante', text, topicId: '${imp.first['id']}', messageId: 'important-reminder-$now');
+    unawaited(notifier.show(
+      _stableNotificationId('${imp.first['id']}'),
+      '❗ Tema Importante',
+      text,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          'mensajes',
+          'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos',
+          importance: Importance.high,
+          priority: Priority.high,
+          groupKey: _notificationGroupKey('${imp.first['id']}'),
+          setAsGroupSummary: true,
+        ),
+      ),
+    ));
   }
 
   // ── Peticiones de audios entre los dos móviles ──
