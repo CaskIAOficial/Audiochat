@@ -1247,7 +1247,7 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
       await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
     }
   } catch (e) {
-    if (context.mounted) snack(context, 'Error al buscar actualización: $e');
+    if (context.mounted && !silent) snack(context, 'Error al buscar actualización: $e');
   }
 }
 
