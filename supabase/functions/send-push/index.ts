@@ -140,18 +140,19 @@ Deno.serve(async (req) => {
           body: JSON.stringify({
             message: {
               token: device.token,
-              // Notification payload: Android la muestra por sí mismo cuando
-              // la app está cerrada o en segundo plano. Data conserva el deep-link.
-              notification: {
+              // Los avisos especiales son data-only: el background handler de Flutter
+              // los presenta usando flutter_local_notifications y el sonido raw del canal.
+              // Los mensajes normales siguen usando la notificación nativa de FCM.
+              notification: isImportant ? undefined : {
                 title: notificationTitle,
                 body,
               },
               data: notificationData,
               android: {
                 priority: "HIGH",
-                notification: {
-                  channel_id: isTopicImportant ? "audiochat_topic_important_v3" : message.important === true ? "audiochat_important_v3" : "mensajes",
-                  sound: isTopicImportant ? "audiochat_topic_important" : message.important === true ? "audiochat_important" : "default",
+                notification: isImportant ? undefined : {
+                  channel_id: "mensajes",
+                  sound: "default",
                 },
               },
             },
