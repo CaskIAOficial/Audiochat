@@ -1806,7 +1806,8 @@ class _HomeScreenState extends State<HomeScreen> {
         if ((!_firebaseReady || _appInForeground) &&
             m['sender_id'] != deviceId &&
             m['topic_id'] != openTopicId &&
-            m['important'] != true) {
+            m['important'] != true &&
+            !topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))) {
           final id = '${m['topic_id']}';
           newByTopic[id] = (newByTopic[id] ?? 0) + 1;
         }
