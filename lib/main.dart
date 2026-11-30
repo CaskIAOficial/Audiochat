@@ -3917,10 +3917,6 @@ class _ChatScreenState extends State<ChatScreen> {
                               return MediaBubble(
                                 key: ValueKey('media_$id'),
                                 message: m,
-                                selecting: selected.isNotEmpty,
-                                selected: selected.contains(id),
-                                onToggle: () => _toggleSelect(id),
-                                onReply: () => setState(() => replyTo = m),
                               );
                             }
                             return Bubble(
@@ -4002,14 +3998,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
 class MediaBubble extends StatefulWidget {
   final Map<String, dynamic> message;
-  final bool selecting;
-  final bool selected;
-  final VoidCallback onToggle;
-  final VoidCallback onReply;
-  const MediaBubble({
-    super.key, required this.message, required this.selecting,
-    required this.selected, required this.onToggle, required this.onReply,
-  });
+  const MediaBubble({super.key, required this.message});
 
   @override
   State<MediaBubble> createState() => _MediaBubbleState();
@@ -4117,18 +4106,15 @@ class _MediaBubbleState extends State<MediaBubble> {
     final fileFuture = _file();
     final time = DateTime.parse(m['created_at'] as String).toLocal();
     return GestureDetector(
-      onLongPress: widget.onToggle,
-      onTap: widget.selecting ? widget.onToggle : _open,
+      onTap: _open,
       child: Align(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
           margin: EdgeInsets.fromLTRB(4, 4, 4, 4),
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
-            color: widget.selected ? kAccent.withValues(alpha: 0.3)
-                : bubbleColor(m['topic_id'] as String, mine),
+            color: bubbleColor(m['topic_id'] as String, mine),
             borderRadius: BorderRadius.circular(14),
-            border: widget.selected ? Border.all(color: kAccent, width: 2) : null,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
