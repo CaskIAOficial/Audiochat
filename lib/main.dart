@@ -3752,7 +3752,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     onSelected: _pickAndSendMedia,
                     itemBuilder: (_) => const [
                       PopupMenuItem(value: 'photo', child: ListTile(leading: Icon(Icons.image), title: Text('Enviar foto'))),
-                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Enviar vídeo')),
+                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Enviar vídeo'))),
                     ],
                   ),
                   Expanded(
