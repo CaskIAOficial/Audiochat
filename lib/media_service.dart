@@ -1,0 +1,174 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// Cliente independiente para multimedia. No usa ni modifica la conexión
+/// Supabase principal de Audiochat (Famiter).
+class MediaService {
+  MediaService._();
+  static final MediaService instance = MediaService._();
+
+  static const String _baseUrl = 'https://snmxeeegspcuyqzgrzhf.supabase.co';
+  static const String _publishableKey = 'sb_publishable_iVgblNctSXKcQOsvdL_ABQ_h9LhF09o';
+  static const int maxFileBytes = 45 * 1024 * 1024;
+
+  Directory? _directory;
+
+  Future<Directory> _mediaDirectory() async {
+    if (_directory != null) return _directory!;
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}/media');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    _directory = dir;
+    return dir;
+  }
+
+  String _extension(String mime) {
+    switch (mime.toLowerCase().split(';').first.trim()) {
+      case 'image/jpeg': return 'jpg';
+      case 'image/png': return 'png';
+      case 'image/webp': return 'webp';
+      case 'image/heic': return 'heic';
+      case 'image/heif': return 'heif';
+      case 'video/quicktime': return 'mov';
+      case 'video/webm': return 'webm';
+      case 'video/mp4': return 'mp4';
+      default: return 'bin';
+    }
+  }
+
+  Future<File> localFile(String id, String mime) async =>
+      File('${(await _mediaDirectory()).path}/$id.${_extension(mime)}');
+
+  Future<Map<String, dynamic>> _request({
+    required String action,
+    required String room,
+    required String deviceId,
+    String? topicId,
+    String? mediaId,
+    String? kind,
+    String? mime,
+    String? sender,
+    int? durationMs,
+    List<int>? bytes,
+  }) async {
+    final client = HttpClient();
+    try {
+      final request = await client.postUrl(Uri.parse('$_baseUrl/functions/v1/media-api'));
+      request.headers.set('apikey', _publishableKey);
+      request.headers.set('x-audiochat-room', room);
+      request.headers.set('x-audiochat-device-id', deviceId);
+      request.headers.set('x-audiochat-action', action);
+      if (topicId != null) request.headers.set('x-audiochat-topic-id', topicId);
+      if (mediaId != null) request.headers.set('x-audiochat-media-id', mediaId);
+      if (kind != null) request.headers.set('x-audiochat-kind', kind);
+      if (mime != null) request.headers.set('x-audiochat-mime', mime);
+      if (sender != null) request.headers.set('x-audiochat-sender', sender);
+      if (durationMs != null) request.headers.set('x-audiochat-duration-ms', '$durationMs');
+      request.headers.contentType = bytes == null
+          ? ContentType.json
+          : ContentType.parse(mime ?? 'application/octet-stream');
+      if (bytes != null) {
+        request.add(bytes);
+      } else {
+        request.write('{}');
+      }
+      final response = await request.close().timeout(const Duration(seconds: 60));
+      final body = await utf8.decoder.bind(response).join();
+      final decoded = body.isEmpty ? <String, dynamic>{} :
+          Map<String, dynamic>.from(jsonDecode(body) as Map);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException(decoded['error']?.toString() ??
+            'Error multimedia HTTP ${response.statusCode}');
+      }
+      return decoded;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> register(String room, String deviceId) async {
+    await _request(action: 'register', room: room, deviceId: deviceId);
+  }
+
+  Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
+      _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
+
+  Future<void> upload({
+    required String room,
+    required String deviceId,
+    required String topicId,
+    required String mediaId,
+    required String sender,
+    required String kind,
+    required String mime,
+    required File file,
+  }) async {
+    final length = await file.length();
+    if (length <= 0 || length > maxFileBytes) {
+      throw const HttpException('El archivo debe ocupar entre 1 byte y 45 MB.');
+    }
+    // Guardar primero una copia permanente. La limpieza de nube nunca toca esta ruta.
+    final local = await localFile(mediaId, mime);
+    if (!await local.exists()) await file.copy(local.path);
+    try {
+      final bytes = await file.readAsBytes();
+      await _request(
+        action: 'upload',
+        room: room,
+        deviceId: deviceId,
+        topicId: topicId,
+        mediaId: mediaId,
+        kind: kind,
+        mime: mime,
+        sender: sender,
+        bytes: bytes,
+      );
+    } catch (_) {
+      // La copia local se conserva; no se elimina automáticamente.
+      rethrow;
+    }
+  }
+
+  Future<bool> downloadAndAcknowledge({
+    required Map<String, dynamic> item,
+    required String room,
+    required String deviceId,
+  }) async {
+    final id = item['id'] as String;
+    final mime = item['mime_type'] as String;
+    final file = await localFile(id, mime);
+    if (await file.exists() && await file.length() > 0) {
+      await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
+      return false;
+    }
+    final url = item['signed_url'] as String?;
+    if (url == null || url.isEmpty || item['remote_deleted_at'] != null) return false;
+
+    final client = HttpClient();
+    final part = File('${file.path}.part');
+    try {
+      final req = await client.getUrl(Uri.parse(url));
+      final response = await req.close().timeout(const Duration(seconds: 60));
+      if (response.statusCode != 200) {
+        await response.drain();
+        throw HttpException('No se pudo descargar el archivo (HTTP ${response.statusCode})');
+      }
+      await response.pipe(part.openWrite());
+      if (await part.length() == 0) throw const HttpException('El archivo descargado está vacío');
+      if (await file.exists()) await file.delete();
+      await part.rename(file.path);
+      await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
+      return true;
+    } finally {
+      client.close(force: true);
+      if (await part.exists()) {
+        try { await part.delete(); } catch (_) {}
+      }
+    }
+  }
+}
+
+final mediaLocalTick = ValueNotifier<int>(0);
