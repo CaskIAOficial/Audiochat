@@ -109,16 +109,45 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
   final title = data['notification_title'] ?? 'Chat';
   if (topicId.isEmpty) return;
 
-  final backgroundPrefs = await SharedPreferences.getInstance();
-  final countKey = 'notification_count_$topicId';
-  final count = (backgroundPrefs.getInt(countKey) ?? 0) + 1;
-  await backgroundPrefs.setInt(countKey, count);
-  final topicName = title.replaceFirst(RegExp(r'^❗\s*'), '');
-
   final backgroundNotifier = FlutterLocalNotificationsPlugin();
   await backgroundNotifier.initialize(const InitializationSettings(
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
+  final alertType = data['alert_type'] ?? 'message';
+  if (alertType == 'important' || alertType == 'buzz') {
+    final isBuzz = alertType == 'buzz';
+    final channelId = isBuzz ? 'audiochat_buzzer_v1' : 'audiochat_important_v1';
+    final channelName = isBuzz ? 'Zumbador' : 'Muy importantes';
+    await backgroundNotifier.show(
+      _stableNotificationId(data['alert_id'] ?? '${topicId}_$alertType'),
+      title,
+      data['notification_body'] ?? (isBuzz ? 'Te están llamando a este tema' : 'Mensaje muy importante'),
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          channelName,
+          channelDescription: isBuzz
+              ? 'Avisos urgentes para entrar en un tema'
+              : 'Mensajes y avisos muy importantes',
+          importance: Importance.max,
+          priority: Priority.max,
+          category: AndroidNotificationCategory.alarm,
+          sound: RawResourceAndroidNotificationSound(
+              isBuzz ? 'audiochat_buzzer' : 'audiochat_important'),
+          playSound: true,
+          ticker: title,
+        ),
+      ),
+      payload: topicId,
+    );
+    return;
+  }
+
+  final backgroundPrefs = await SharedPreferences.getInstance();
+  final countKey = 'notification_count_$topicId';
+  final count = (backgroundPrefs.getInt(countKey) ?? 0) + 1;
+  await backgroundPrefs.setInt(countKey, count);
+  final topicName = data['topic_name'] ?? title;
   await backgroundNotifier.show(
     _stableNotificationId(topicId),
     title,
@@ -134,6 +163,7 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
         setAsGroupSummary: true,
       ),
     ),
+    payload: topicId,
   );
 }
 
@@ -719,6 +749,40 @@ int _stableNotificationId(String value) {
 
 String _notificationGroupKey(String topicId) => 'audiochat-topic-$topicId';
 
+Future<void> showSpecialAlert({
+  required String alertType,
+  required String alertId,
+  required String topicId,
+  required String title,
+  required String body,
+}) async {
+  final isBuzz = alertType == 'buzz';
+  final channelId = isBuzz ? 'audiochat_buzzer_v1' : 'audiochat_important_v1';
+  final channelName = isBuzz ? 'Zumbador' : 'Muy importantes';
+  await notifier.show(
+    _stableNotificationId(alertId),
+    title,
+    body,
+    NotificationDetails(
+      android: AndroidNotificationDetails(
+        channelId,
+        channelName,
+        channelDescription: isBuzz
+            ? 'Avisos urgentes para entrar en un tema'
+            : 'Mensajes y avisos muy importantes',
+        importance: Importance.max,
+        priority: Priority.max,
+        category: AndroidNotificationCategory.alarm,
+        sound: RawResourceAndroidNotificationSound(
+            isBuzz ? 'audiochat_buzzer' : 'audiochat_important'),
+        playSound: true,
+        ticker: title,
+      ),
+    ),
+    payload: topicId,
+  );
+}
+
 Future<void> notifyTopicSummary(
   String title, {
   required String topicId,
@@ -1216,7 +1280,39 @@ Future<void> main() async {
       importance: Importance.high,
     ),
   );
+  await androidNotifications?.createNotificationChannel(
+    AndroidNotificationChannel(
+      'audiochat_important_v1',
+      'Muy importantes',
+      description: 'Mensajes y avisos muy importantes',
+      importance: Importance.max,
+      playSound: true,
+      sound: const RawResourceAndroidNotificationSound('audiochat_important'),
+    ),
+  );
+  await androidNotifications?.createNotificationChannel(
+    AndroidNotificationChannel(
+      'audiochat_buzzer_v1',
+      'Zumbador',
+      description: 'Avisos urgentes para entrar en un tema',
+      importance: Importance.max,
+      playSound: true,
+      sound: const RawResourceAndroidNotificationSound('audiochat_buzzer'),
+    ),
+  );
   if (_firebaseReady) {
+    FirebaseMessaging.onMessage.listen((message) {
+      final data = message.data;
+      if (data['alert_type'] == 'buzz') {
+        unawaited(showSpecialAlert(
+          alertType: 'buzz',
+          alertId: data['alert_id'] ?? '${data['topic_id']}_buzz',
+          topicId: data['topic_id'] ?? '',
+          title: data['notification_title'] ?? '‼️ ZUMBADOR',
+          body: data['notification_body'] ?? 'Te están llamando a este tema',
+        ));
+      }
+    });
     try {
       await FirebaseMessaging.instance.requestPermission(
         alert: true, badge: true, sound: true,
@@ -1495,21 +1591,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
     prefs.setInt('imp_remind', now);
-    unawaited(notifier.show(
-      _stableNotificationId('${imp.first['id']}'),
-      '❗ Tema Importante',
-      text,
-      NotificationDetails(
-        android: AndroidNotificationDetails(
-          'mensajes',
-          'Mensajes',
-          channelDescription: 'Avisos de mensajes y audios nuevos',
-          importance: Importance.high,
-          priority: Priority.high,
-          groupKey: _notificationGroupKey('${imp.first['id']}'),
-          setAsGroupSummary: true,
-        ),
-      ),
+    unawaited(showSpecialAlert(
+      alertType: 'important',
+      alertId: 'important-reminder-$now',
+      topicId: '${imp.first['id']}',
+      title: '❗ MUY IMPORTANTE · Tema Importante',
+      body: text,
     ));
   }
 
@@ -1710,7 +1797,8 @@ class _HomeScreenState extends State<HomeScreen> {
         if ((!_firebaseReady || _appInForeground) &&
             m['sender_id'] != deviceId &&
             m['topic_id'] != openTopicId &&
-            m['important'] != true) {
+            m['important'] != true &&
+            !topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))) {
           final id = '${m['topic_id']}';
           newByTopic[id] = (newByTopic[id] ?? 0) + 1;
         }
@@ -1732,22 +1820,31 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     // Avisos de mensajes marcados como MUY IMPORTANTES por tu amigo
     if (firstLoad) {
-      _impSeen.addAll(
-          data.where((m) => m['important'] == true).map((m) => m['id'] as String));
+      _impSeen.addAll(data.where((m) =>
+        m['important'] == true ||
+        topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))
+      ).map((m) => m['id'] as String));
     } else {
       for (final m in data) {
         final mid = m['id'] as String;
-        if (m['important'] == true &&
+        final topicRows = topics.where((t) => t['id'] == m['topic_id']);
+        final chatName = topicRows.isEmpty ? 'Chat' : '${topicRows.first['name']}';
+        final isSpecial = m['important'] == true ||
+            (topicRows.isNotEmpty && isImportantTopic(topicRows.first));
+        if (isSpecial &&
             m['sender_id'] != deviceId &&
             !_impSeen.contains(mid)) {
           _impSeen.add(mid);
           if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
-            final t = topics.where((t) => t['id'] == m['topic_id']);
-            final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
-            unawaited(notifyTopicSummary(
-              '❗ $chatName',
+            final preview = m['kind'] == 'audio'
+                ? '🎤 Ha enviado un mensaje de voz'
+                : '${m['sender_name']}: ${m['body'] ?? 'Mensaje muy importante'}';
+            unawaited(showSpecialAlert(
+              alertType: 'important',
+              alertId: mid,
               topicId: '${m['topic_id']}',
-              topicName: chatName,
+              title: '❗ MUY IMPORTANTE · $chatName',
+              body: preview,
             ));
           }
         }
@@ -2511,6 +2608,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool previewPlaying = false;
   AudioPlayer? previewPlayer;
   Map<String, dynamic>? replyTo; // mensaje al que se está respondiendo
+  bool _buzzSending = false;
   final _keys = <String, GlobalKey>{}; // para saltar a un mensaje concreto
   String? _hlId; // mensaje resaltado un momento
 
@@ -2738,6 +2836,28 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _sendBuzz() async {
+    if (_buzzSending) return;
+    setState(() => _buzzSending = true);
+    try {
+      final result = await sb.functions.invoke('send-alert', body: {
+        'room': room,
+        'topic_id': topicId,
+        'sender_id': deviceId,
+        'sender_name': myName,
+        'alert_type': 'buzz',
+      });
+      if (result.status < 200 || result.status >= 300) {
+        throw Exception('No se pudo enviar el zumbador');
+      }
+      if (mounted) snack(context, 'Zumbador enviado a los demás participantes');
+    } catch (e) {
+      if (mounted) snack(context, 'Error al enviar el zumbador: $e');
+    } finally {
+      if (mounted) setState(() => _buzzSending = false);
+    }
+  }
+
   Future<void> _sendText() async {
     final text = textC.text.trim();
     if (text.isEmpty) return;
@@ -2833,6 +2953,21 @@ class _ChatScreenState extends State<ChatScreen> {
       await sb
           .from('messages')
           .update({'important': makeImp}).inFilter('id', mine.map((m) => m['id'] as String).toList());
+      if (makeImp) {
+        for (final m in mine) {
+          final preview = m['kind'] == 'audio'
+              ? '🎤 Ha enviado un mensaje de voz'
+              : '${m['body'] ?? 'Mensaje muy importante'}';
+          await sb.functions.invoke('send-alert', body: {
+            'room': room,
+            'topic_id': topicId,
+            'sender_id': deviceId,
+            'sender_name': myName,
+            'alert_type': 'important',
+            'message_preview': preview,
+          });
+        }
+      }
       if (!mounted) return;
       setState(() {
         for (final m in mine) {
@@ -3325,6 +3460,13 @@ class _ChatScreenState extends State<ChatScreen> {
                     : Color(prefs.getInt('head_$topicId')!),
                 title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
                 actions: [
+                  IconButton(
+                    tooltip: 'Enviar zumbador',
+                    onPressed: _buzzSending ? null : _sendBuzz,
+                    icon: _buzzSending
+                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.notifications_active),
+                  ),
                   PopupMenuButton<String>(
                     onSelected: (v) {
                       if (v == 'bg') _pickBackground();

@@ -2,6 +2,9 @@
 import pathlib
 import re
 import sys
+import wave
+import math
+import struct
 
 root = pathlib.Path("android/app")
 
@@ -116,3 +119,29 @@ elif top_groovy.exists():
     print("Lint vital desactivado en", top_groovy)
 else:
     sys.exit("No encuentro android/build.gradle(.kts)")
+
+
+# 4) Tonos propios para los canales de notificación urgentes.
+# Android requiere recursos sin extensión en res/raw; se generan en cada build.
+raw = root / "src/main/res/raw"
+raw.mkdir(parents=True, exist_ok=True)
+
+def write_tone(filename, notes, sample_rate=44100):
+    path = raw / filename
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        frames = bytearray()
+        for frequency, duration in notes:
+            count = int(sample_rate * duration)
+            for i in range(count):
+                # Ataque y caída suaves para evitar clics audibles.
+                edge = min(1.0, i / 220, (count - i) / 440)
+                sample = int(10500 * max(0.0, edge) * math.sin(2 * math.pi * frequency * i / sample_rate))
+                frames.extend(struct.pack("<h", sample))
+        wav.writeframes(frames)
+
+write_tone("audiochat_important.wav", [(880, 0.13), (0, 0.04), (1175, 0.17), (0, 0.05), (1568, 0.25)])
+write_tone("audiochat_buzzer.wav", [(440, 0.24), (0, 0.06), (440, 0.24), (0, 0.06), (660, 0.30)])
+print("Tonos urgentes generados en", raw)
