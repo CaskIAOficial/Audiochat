@@ -15,6 +15,25 @@ Deno.serve(async (req) => {
   }
 
   try {
+    // Supabase's newer publishable keys are not JWTs, so this function
+    // validates the public apikey header itself instead of relying on verify_jwt.
+    const suppliedApiKey = req.headers.get("apikey") ?? "";
+    const allowedApiKeys: string[] = [];
+    const legacyAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
+    if (legacyAnonKey) allowedApiKeys.push(legacyAnonKey);
+    const publishableKeysJson = Deno.env.get("SUPABASE_PUBLISHABLE_KEYS");
+    if (publishableKeysJson) {
+      try {
+        const parsed = JSON.parse(publishableKeysJson) as Record<string, string>;
+        allowedApiKeys.push(...Object.values(parsed).filter((value) => typeof value === "string"));
+      } catch {
+        console.error("SUPABASE_PUBLISHABLE_KEYS is not valid JSON");
+      }
+    }
+    if (!suppliedApiKey || !allowedApiKeys.includes(suppliedApiKey)) {
+      return Response.json({ error: "Invalid API key" }, { status: 401, headers: corsHeaders });
+    }
+
     const { room, device_id, token, platform = "android", action = "register" } = await req.json();
     if (
       typeof room !== "string" || room.trim().length < 4 || room.length > 128 ||
