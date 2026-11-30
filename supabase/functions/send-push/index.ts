@@ -140,20 +140,12 @@ Deno.serve(async (req) => {
           body: JSON.stringify({
             message: {
               token: device.token,
-              // Los avisos especiales son data-only: el background handler de Flutter
-              // los presenta usando flutter_local_notifications y el sonido raw del canal.
-              // Los mensajes normales siguen usando la notificación nativa de FCM.
-              notification: isImportant ? undefined : {
-                title: notificationTitle,
-                body,
-              },
+              // Todos los mensajes se envían data-only. Así Flutter puede actualizar
+              // una única notificación resumen por tema, sin que Android cree una
+              // notificación FCM independiente por cada mensaje.
               data: notificationData,
               android: {
                 priority: "HIGH",
-                notification: isImportant ? undefined : {
-                  channel_id: "mensajes",
-                  sound: "default",
-                },
               },
             },
           }),
