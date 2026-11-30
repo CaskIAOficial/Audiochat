@@ -2539,6 +2539,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _clearRemoteMedia() async {
+    final first = await confirm(
+      context,
+      '¿Borrar fotos y vídeos?',
+      'Se eliminarán de la nube todas las fotos y vídeos de esta sala. '
+          'Las copias guardadas en ESTE móvil y en el otro móvil no se borrarán. '
+          'Las fotos y vídeos pendientes de subir también se conservarán en la cola local. '
+          'Los mensajes seguirán apareciendo en el chat, pero sus archivos remotos ya no estarán disponibles. '
+          '\n\nEsta operación no se puede deshacer.',
+      yes: 'Continuar',
+      no: 'Cancelar',
+    );
+    if (!first || !mounted) return;
+
+    final controller = TextEditingController();
+    final typed = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirmar borrado de multimedia'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Para confirmar definitivamente, escribe exactamente: BORRAR FOTOS Y VÍDEOS'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'BORRAR FOTOS Y VÍDEOS',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Sí, borrar fotos y vídeos'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (typed == null || !mounted) return;
+    if (typed != 'BORRAR FOTOS Y VÍDEOS') {
+      snack(context, 'El texto no coincide. No se ha borrado nada.');
+      return;
+    }
+
+    setState(() {
+      busy = true;
+      busyText = 'Borrando fotos y vídeos de la nube…';
+    });
+    try {
+      final result = await mediaService.deleteAllRemote(room, deviceId);
+      final used = (result['used_bytes'] as num?)?.toInt();
+      if (used != null) mediaUsedBytes.value = used;
+      widget.onRefresh();
+      if (mounted) {
+        snack(
+          context,
+          'Borrado completado: ${result['deleted_files'] ?? 0} archivos · '
+          '${fmtBytes((result['freed_bytes'] as num?)?.toInt() ?? 0)} liberados. '
+          'Las copias de los móviles se conservan.',
+        );
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudieron borrar las fotos y vídeos: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> _resetEverything() async {
     final first = await confirm(
       context,
@@ -2692,6 +2771,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
           _storageSection(),
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.08),
+              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.55)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.delete_sweep, color: Colors.redAccent, size: 28),
+              title: const Text(
+                'Borrar fotos y vídeos de la nube',
+                style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+              ),
+              subtitle: const Text(
+                'Vacía el almacenamiento multimedia remoto. Conserva las copias de ambos móviles y las subidas pendientes. Requiere dos confirmaciones.',
+              ),
+              enabled: !busy,
+              onTap: _clearRemoteMedia,
+            ),
+          ),
           ListTile(
             leading: const Icon(Icons.phone_android),
             title: const Text('Guardado en este móvil'),
