@@ -4568,7 +4568,8 @@ class _MediaBubbleState extends State<MediaBubble> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('${m['file_name'] ?? 'Documento ${((m['mime_type'] as String?) ?? '').split('/').last.toUpperCase()}'}',
+                        Text(
+                          m['file_name']?.toString() ?? 'Documento ${((m['mime_type'] as String?) ?? '').split('/').last.toUpperCase()}',
                           maxLines: 1, overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.bold)),
                         Text(fmtBytes((m['size_bytes'] as num?)?.toInt() ?? 0),
