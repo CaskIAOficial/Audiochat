@@ -113,7 +113,7 @@ Deno.serve(async (req) => {
                 message_id: message.id,
                 kind: message.kind,
               },
-              android: { priority: "HIGH" },
+              android: { priority: "HIGH", notification: { channel_id: "mensajes" } },
             },
           }),
         },
