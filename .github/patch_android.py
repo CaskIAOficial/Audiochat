@@ -50,6 +50,42 @@ else:
 g.write_text(s, encoding="utf-8")
 print("Android ajustado:", g)
 
+# 2b) Activa Google Services para que Firebase Messaging lea google-services.json.
+settings_kts = pathlib.Path("android/settings.gradle.kts")
+settings_groovy = pathlib.Path("android/settings.gradle")
+if settings_kts.exists():
+    settings = settings_kts
+    settings_text = settings.read_text(encoding="utf-8")
+    if "com.google.gms.google-services" not in settings_text:
+        settings_text = re.sub(
+            r"(plugins\\s*\\{)",
+            r'\\1\\n    id("com.google.gms.google-services") version "4.4.2" apply false',
+            settings_text,
+            count=1,
+        )
+        settings.write_text(settings_text, encoding="utf-8")
+    app_text = g.read_text(encoding="utf-8")
+    if 'id("com.google.gms.google-services")' not in app_text:
+        app_text = re.sub(r"(plugins\\s*\\{)", r'\\1\\n    id("com.google.gms.google-services")', app_text, count=1)
+        g.write_text(app_text, encoding="utf-8")
+elif settings_groovy.exists():
+    settings = settings_groovy
+    settings_text = settings.read_text(encoding="utf-8")
+    if "com.google.gms.google-services" not in settings_text:
+        settings_text = re.sub(
+            r"(plugins\\s*\\{)",
+            r'\\1\\n    id "com.google.gms.google-services" version "4.4.2" apply false',
+            settings_text,
+            count=1,
+        )
+        settings.write_text(settings_text, encoding="utf-8")
+    app_text = g.read_text(encoding="utf-8")
+    if "com.google.gms.google-services" not in app_text:
+        app_text = re.sub(r"(plugins\\s*\\{)", r'\\1\\n    id "com.google.gms.google-services"', app_text, count=1)
+        g.write_text(app_text, encoding="utf-8")
+else:
+    sys.exit("No encuentro android/settings.gradle(.kts)")
+
 # 3) Desactiva las comprobaciones "lint vital" de todos los módulos: en un plugin
 #    (file_selector_android) la herramienta se rompe por dentro y tumba la compilación.
 top_kts = pathlib.Path("android/build.gradle.kts")
