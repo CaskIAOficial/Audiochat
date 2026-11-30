@@ -22,7 +22,7 @@ create table if not exists public.media_items (
   topic_id uuid not null,
   sender_device_id text not null,
   sender_name text not null,
-  kind text not null check (kind in ('photo','video')),
+  kind text not null check (kind in ('photo','video','document')),
   object_path text not null unique,
   mime_type text not null,
   size_bytes bigint not null check (size_bytes > 0),
@@ -30,6 +30,11 @@ create table if not exists public.media_items (
   created_at timestamptz not null default now(),
   remote_deleted_at timestamptz
 );
+-- Migración idempotente para admitir documentos además de fotos y vídeos.
+alter table public.media_items drop constraint if exists media_items_kind_check;
+alter table public.media_items add constraint media_items_kind_check
+  check (kind in ('photo','video','document'));
+
 create index if not exists media_items_room_topic_created_idx
   on public.media_items (room_hash, topic_id, created_at desc);
 create index if not exists media_items_storage_cleanup_idx
