@@ -2785,9 +2785,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       // Volvemos a registrar este móvil; los demás se registrarán al abrir la app.
       await registerCurrentDeviceForPush();
       if (mounted) {
+        await _loadLocal();
         setState(() {
-          localCount = 0;
-          localBytes = 0;
           busy = false;
           busyText = '';
         });
