@@ -120,6 +120,18 @@ class MediaService {
   Future<Map<String, dynamic>> deleteAllRemote(String room, String deviceId) =>
       _request(action: 'delete_all', room: room, deviceId: deviceId);
 
+  /// Elimina solo la caché multimedia local y la cola de subidas pendientes.
+  /// Se usa exclusivamente en el borrado total, nunca al vaciar la nube.
+  Future<void> clearLocalMedia() async {
+    final dir = await _mediaDirectory();
+    if (await dir.exists()) {
+      await dir.delete(recursive: true);
+    }
+    _directory = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_queueKey);
+  }
+
   /// Encola primero en almacenamiento local persistente. Si falla la red o no
   /// hay espacio remoto, el archivo queda pendiente y se reintenta más tarde.
   Future<bool> upload({
