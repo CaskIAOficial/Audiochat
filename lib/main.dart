@@ -1655,7 +1655,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Map<String, dynamic>> topics = [];
   List<Map<String, dynamic>> messages = [];
   final seen = <String>{};
@@ -1681,6 +1681,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _localTopicOrder = prefs.getStringList('topic_order_$room') ?? <String>[];
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkForUpdatesAutomatically();
@@ -2137,7 +2138,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkForUpdatesAutomatically();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _automaticUpdateTimer?.cancel();
     cleanTimer?.cancel();
     _mediaSyncTimer?.cancel();
