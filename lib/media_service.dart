@@ -115,6 +115,11 @@ class MediaService {
   Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
       _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
 
+  /// Elimina únicamente las copias remotas de fotos y vídeos de esta sala.
+  /// Los archivos locales y la cola de subidas pendientes se conservan.
+  Future<Map<String, dynamic>> deleteAllRemote(String room, String deviceId) =>
+      _request(action: 'delete_all', room: room, deviceId: deviceId);
+
   /// Encola primero en almacenamiento local persistente. Si falla la red o no
   /// hay espacio remoto, el archivo queda pendiente y se reintenta más tarde.
   Future<bool> upload({
