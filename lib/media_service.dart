@@ -61,6 +61,30 @@ class MediaService {
   Future<File> localFile(String id, String mime) async =>
       File('${(await _mediaDirectory()).path}/$id.${_extension(mime)}');
 
+  /// Cuenta únicamente fotos y vídeos que existen físicamente en este móvil.
+  /// Ignora archivos parciales de descarga y no consulta ni modifica la nube.
+  Future<Map<String, int>> localStorageStats() async {
+    final dir = await _mediaDirectory();
+    var count = 0;
+    var bytes = 0;
+    const extensions = {
+      'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif',
+      'mov', 'webm', 'mp4',
+    };
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File || entity.path.endsWith('.part')) continue;
+      final ext = entity.path.split('.').last.toLowerCase();
+      if (!extensions.contains(ext)) continue;
+      try {
+        final size = await entity.length();
+        if (size <= 0) continue;
+        count++;
+        bytes += size;
+      } catch (_) {}
+    }
+    return {'count': count, 'bytes': bytes};
+  }
+
   Future<Map<String, dynamic>> _request({
     required String action,
     required String room,
@@ -114,6 +138,11 @@ class MediaService {
 
   Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
       _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
+
+  /// Elimina únicamente las copias remotas de fotos y vídeos de esta sala.
+  /// Los archivos locales y la cola de subidas pendientes se conservan.
+  Future<Map<String, dynamic>> deleteAllRemote(String room, String deviceId) =>
+      _request(action: 'delete_all', room: room, deviceId: deviceId);
 
   /// Encola primero en almacenamiento local persistente. Si falla la red o no
   /// hay espacio remoto, el archivo queda pendiente y se reintenta más tarde.
