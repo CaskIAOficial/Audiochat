@@ -1437,6 +1437,32 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   }
 }
 
+// Desde Ajustes se puede cambiar cualquier tono sin repetir el asistente inicial.
+Future<void> showNotificationToneSettings(BuildContext context) async {
+  final entries = <(String, String, String)>[
+    ('normal', 'Mensajes normales', 'Avisos de mensajes y audios.'),
+    ('buzz', 'Zumbador', 'Llamadas desde un tema.'),
+    ('topic_important', 'Importante', 'Avisos del tema Importante.'),
+    ('important', 'MUY IMPORTANTE', 'Mensajes marcados como muy importantes.'),
+  ];
+  await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+    title: const Text('Tonos de notificación'),
+    content: Column(mainAxisSize: MainAxisSize.min, children: [
+      for (final entry in entries) ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(entry.$2), subtitle: Text(entry.$3),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          Navigator.pop(dialogContext);
+          try { await _openSystemNotificationChannel(_notificationToneChannels[entry.$1]!.$1); }
+          catch (e) { if (context.mounted) snack(context, 'No se pudieron abrir los tonos de Android: $e'); }
+        },
+      ),
+    ]),
+    actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cerrar'))],
+  ));
+}
+
 // Configuración inicial obligatoria de tonos del sistema Android.
 Future<void> showNotificationToneSetup(BuildContext context, {bool force = false}) async {
   if (!force && prefs.getBool('notification_tones_configured') == true) return;
@@ -2549,7 +2575,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             leading: const Icon(Icons.notifications_active_outlined),
             title: const Text('Tonos de notificación'),
             subtitle: const Text('Cambiar el sonido de cada tipo de aviso'),
-            onTap: () => showNotificationToneSetup(context, force: true),
+            onTap: () => showNotificationToneSettings(context),
           ),
           ListTile(
             leading: const Icon(Icons.palette_outlined),
