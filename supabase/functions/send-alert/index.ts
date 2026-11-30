@@ -91,19 +91,14 @@ Deno.serve(async (req) => {
         headers: { Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
         body: JSON.stringify({ message: {
           token: device.token,
-          // Android gestiona la notificación si la app está cerrada;
-          // el canal selecciona el sonido exclusivo configurado en la APK.
-          notification: { title, body: notificationBody },
+          // Avisos especiales data-only: el handler de Flutter los muestra
+          // con flutter_local_notifications, que aplica el sonido raw del canal.
           data: {
             alert_type: alertType, alert_id: alertId, room, topic_id: topicId,
             topic_name: topicName, notification_title: title, notification_body: notificationBody,
           },
           android: {
             priority: "HIGH",
-            notification: {
-              channel_id: alertType === "buzz" ? "audiochat_buzzer_v3" : "audiochat_important_v3",
-              sound: alertType === "buzz" ? "audiochat_buzzer" : "audiochat_important",
-            },
           },
         } }),
       });
