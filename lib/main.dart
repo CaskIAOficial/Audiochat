@@ -106,6 +106,11 @@ bool _firebaseReady = false;
 bool _appInForeground = true;
 StreamSubscription<String>? _fcmTokenSubscription;
 
+// IDs de mensajes ya presentados por el handler FCM en segundo plano.
+const _pushNotifiedIdsKey = 'push_notified_message_ids';
+bool _wasNotifiedByPush(String id) =>
+    (prefs.getStringList(_pushNotifiedIdsKey) ?? const <String>[]).contains(id);
+
 SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
 String get myName => prefs.getString('name') ?? '';
@@ -127,6 +132,15 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
   final alertType = data['alert_type'] ?? 'message';
+  // Registrar el ID antes de mostrarlo para que el stream no repita el aviso al abrir.
+  final messageId = data['message_id'] ?? data['alert_id'] ?? '';
+  final backgroundPrefs = await SharedPreferences.getInstance();
+  if (messageId.isNotEmpty) {
+    final ids = backgroundPrefs.getStringList(_pushNotifiedIdsKey) ?? <String>[];
+    if (!ids.contains(messageId)) ids.add(messageId);
+    if (ids.length > 1000) ids.removeRange(0, ids.length - 1000);
+    await backgroundPrefs.setStringList(_pushNotifiedIdsKey, ids);
+  }
   if (alertType == 'important' || alertType == 'topic_important' || alertType == 'buzz') {
     final isBuzz = alertType == 'buzz';
     final isTopicImportant = alertType == 'topic_important';
@@ -165,7 +179,6 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     return;
   }
 
-  final backgroundPrefs = await SharedPreferences.getInstance();
   final countKey = 'notification_count_$topicId';
   final count = (backgroundPrefs.getInt(countKey) ?? 0) + 1;
   await backgroundPrefs.setInt(countKey, count);
@@ -1946,7 +1959,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final data = sorted(raw);
     if (!firstLoad) {
       final newByTopic = <String, int>{};
-      for (final m in data.where((m) => !seen.contains(m['id']))) {
+      for (final m in data.where((m) =>
+          !seen.contains(m['id']) &&
+          !_wasNotifiedByPush(m['id'].toString()))) {
         if ((!_firebaseReady || _appInForeground) &&
             m['sender_id'] != deviceId &&
             m['topic_id'] != openTopicId &&
@@ -1986,7 +2001,8 @@ class _HomeScreenState extends State<HomeScreen> {
             (topicRows.isNotEmpty && isImportantTopic(topicRows.first));
         if (isSpecial &&
             m['sender_id'] != deviceId &&
-            !_impSeen.contains(mid)) {
+            !_impSeen.contains(mid) &&
+            !_wasNotifiedByPush(mid)) {
           _impSeen.add(mid);
           if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
             final preview = m['kind'] == 'audio'
