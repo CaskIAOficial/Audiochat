@@ -54,6 +54,18 @@ class MediaService {
       case 'video/quicktime': return 'mov';
       case 'video/webm': return 'webm';
       case 'video/mp4': return 'mp4';
+      case 'application/pdf': return 'pdf';
+      case 'text/plain': return 'txt';
+      case 'text/csv': return 'csv';
+      case 'application/rtf': return 'rtf';
+      case 'application/msword': return 'doc';
+      case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': return 'docx';
+      case 'application/vnd.ms-excel': return 'xls';
+      case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': return 'xlsx';
+      case 'application/vnd.ms-powerpoint': return 'ppt';
+      case 'application/vnd.openxmlformats-officedocument.presentationml.presentation': return 'pptx';
+      case 'application/zip': return 'zip';
+      case 'application/x-7z-compressed': return '7z';
       default: return 'bin';
     }
   }
@@ -69,7 +81,8 @@ class MediaService {
     var bytes = 0;
     const extensions = {
       'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif',
-      'mov', 'webm', 'mp4',
+      'mov', 'webm', 'mp4', 'pdf', 'txt', 'csv', 'rtf', 'doc', 'docx',
+      'xls', 'xlsx', 'ppt', 'pptx', 'zip', '7z',
     };
     await for (final entity in dir.list(followLinks: false)) {
       if (entity is! File || entity.path.endsWith('.part')) continue;
