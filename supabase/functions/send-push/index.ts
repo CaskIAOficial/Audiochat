@@ -74,13 +74,13 @@ Deno.serve(async (req) => {
     );
 
     const { data: devices, error } = await supabase
-      .from("device_tokens")
-      .select("device_id,fcm_token")
+      .from("push_tokens")
+      .select("device_id,token")
       .eq("room", message.room);
     if (error) throw error;
 
     const recipients = (devices ?? []).filter((d) =>
-      d.device_id !== message.sender_id && typeof d.fcm_token === "string"
+      d.device_id !== message.sender_id && typeof d.token === "string"
     );
     if (recipients.length === 0) return Response.json({ sent: 0 });
 
@@ -102,7 +102,7 @@ Deno.serve(async (req) => {
           },
           body: JSON.stringify({
             message: {
-              token: device.fcm_token,
+              token: device.token,
               notification: {
                 title: message.sender_name,
                 body,
@@ -128,13 +128,13 @@ Deno.serve(async (req) => {
           errorBody.includes("UNREGISTERED") ||
           errorBody.includes("registration-token-not-registered")
         ) {
-          invalidTokens.push(device.fcm_token);
+          invalidTokens.push(device.token);
         }
       }
     }
 
     if (invalidTokens.length > 0) {
-      await supabase.from("device_tokens").delete().in("fcm_token", invalidTokens);
+      await supabase.from("push_tokens").delete().in("token", invalidTokens);
     }
     return Response.json({ sent, removed_invalid_tokens: invalidTokens.length });
   } catch (error) {
