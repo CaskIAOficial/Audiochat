@@ -50,6 +50,20 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
   try {
+    const supabase = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false } },
+    );
+
+    const suppliedHookSecret = req.headers.get("x-audiochat-hook-secret");
+    const { data: expectedHookSecret, error: secretError } = await supabase.rpc(
+      "audiochat_get_push_webhook_secret",
+    );
+    if (secretError || !expectedHookSecret || suppliedHookSecret !== expectedHookSecret) {
+      return Response.json({ error: "Unauthorized webhook" }, { status: 401 });
+    }
+
     const payload = await req.json();
     const message = (payload.record ?? payload) as MessageRow;
     if (
@@ -66,12 +80,6 @@ Deno.serve(async (req) => {
     if (!projectId || !serviceAccount.private_key || !serviceAccount.client_email) {
       throw new Error("Firebase service account JSON is incomplete");
     }
-
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-      { auth: { persistSession: false } },
-    );
 
     const { data: devices, error } = await supabase
       .from("push_tokens")
