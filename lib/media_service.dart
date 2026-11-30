@@ -16,6 +16,7 @@ class MediaService {
 
   Directory? _directory;
   final Set<String> _downloadsInFlight = {};
+  final Set<String> _acknowledged = {};
 
   Future<Directory> _mediaDirectory() async {
     if (_directory != null) return _directory!;
@@ -144,7 +145,14 @@ class MediaService {
       final mime = item['mime_type'] as String;
       final file = await localFile(id, mime);
     if (await file.exists() && await file.length() > 0) {
-      await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
+      if (_acknowledged.add(id)) {
+        try {
+          await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
+        } catch (_) {
+          _acknowledged.remove(id);
+          rethrow;
+        }
+      }
       return false;
     }
     final url = item['signed_url'] as String?;
@@ -164,6 +172,7 @@ class MediaService {
       if (await file.exists()) await file.delete();
       await part.rename(file.path);
       await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
+      _acknowledged.add(id);
       return true;
     } finally {
       client.close(force: true);
