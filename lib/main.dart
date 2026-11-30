@@ -3549,7 +3549,8 @@ class _BubbleState extends State<Bubble> {
           if (mounted && d > Duration.zero) setState(() => dur = d);
         }),
         p.onPlayerComplete.listen((_) {
-          if (mounted) setState(() => pos = Duration.zero);
+          // Mantiene el indicador al 100 % cuando termina el audio.
+          if (mounted) setState(() => pos = dur);
         }),
       ]);
     }
