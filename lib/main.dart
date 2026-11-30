@@ -3365,6 +3365,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final uploaded = await mediaService.upload(
         room: room, deviceId: deviceId, topicId: topicId,
         mediaId: newUuid(), sender: myName, kind: kind, mime: mime, file: file,
+        fileName: filename,
       );
       await _refreshMedia();
       if (mounted) {
@@ -4567,7 +4568,7 @@ class _MediaBubbleState extends State<MediaBubble> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('Documento ${((m['mime_type'] as String?) ?? '').split('/').last.toUpperCase()}',
+                        Text('${m['file_name'] ?? 'Documento ${((m['mime_type'] as String?) ?? '').split('/').last.toUpperCase()}'}',
                           maxLines: 1, overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.bold)),
                         Text(fmtBytes((m['size_bytes'] as num?)?.toInt() ?? 0),
