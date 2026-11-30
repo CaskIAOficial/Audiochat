@@ -212,6 +212,53 @@ Deno.serve(async (req: Request) => {
 
     if (action === "register") return json({ registered: true });
 
+    if (action === "delete_all") {
+      // Borrado manual limitado a la sala autenticada. Se conservan las filas
+      // para que los mensajes sigan apareciendo en el chat como medios caducados.
+      const { data: items, error: itemsError } = await admin.from("media_items")
+        .select("id,object_path,size_bytes")
+        .eq("room_hash", roomHash)
+        .is("remote_deleted_at", null);
+      if (itemsError) throw itemsError;
+
+      const paths = (items ?? []).map((item) => item.object_path);
+      if (paths.length > 0) {
+        const { error: removeError } = await admin.storage.from(BUCKET).remove(paths);
+        if (removeError) throw removeError;
+        const now = new Date().toISOString();
+        const ids = (items ?? []).map((item) => item.id);
+        const { error: updateError } = await admin.from("media_items")
+          .update({ remote_deleted_at: now })
+          .eq("room_hash", roomHash)
+          .in("id", ids);
+        if (updateError) throw updateError;
+      }
+
+      const freedBytes = (items ?? []).reduce(
+        (sum, item) => sum + Number(item.size_bytes || 0), 0,
+      );
+      const used = await usedBytes();
+      const { data: config } = await admin.from("media_config")
+        .select("quota_bytes,warning_threshold").eq("id", true).single();
+      if (config && used < Number(config.quota_bytes) * Number(config.warning_threshold)) {
+        await admin.from("media_config").update({
+          uploads_paused: false,
+          warning_sent_at: null,
+          updated_at: new Date().toISOString(),
+        }).eq("id", true);
+      }
+      await admin.from("media_events").insert({
+        room_hash: roomHash,
+        event_type: "manual_cleanup_completed",
+        details: { deleted_files: paths.length, freed_bytes: freedBytes },
+      });
+      return json({
+        deleted_files: paths.length,
+        freed_bytes: freedBytes,
+        used_bytes: used,
+      });
+    }
+
     if (action === "list") {
       const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "Tema no válido" }, 400);
