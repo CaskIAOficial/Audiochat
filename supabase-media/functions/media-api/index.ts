@@ -272,9 +272,19 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      // Reintento idempotente: si el servidor guardó el archivo pero la
+      // respuesta se perdió, no se duplica ni se vuelve a subir el elemento.
+      const { data: existingItem, error: existingItemError } = await admin.from("media_items")
+        .select("id,remote_deleted_at").eq("id", mediaId).eq("room_hash", roomHash).maybeSingle();
+      if (existingItemError) throw existingItemError;
+      if (existingItem) {
+        return json({ uploaded: true, already_uploaded: true, id: mediaId,
+          remote_deleted: existingItem.remote_deleted_at != null });
+      }
+
       const path = `${roomHash}/${topicId}/${mediaId}.${extension(mime)}`;
       const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, bytes, {
-        contentType: mime, upsert: false,
+        contentType: mime, upsert: true,
       });
       if (uploadError) throw uploadError;
       const { error: insertError } = await admin.from("media_items").insert({
