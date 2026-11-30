@@ -1,0 +1,28 @@
+{
+  "project_info": {
+    "project_number": "533862130981",
+    "project_id": "audiochat-25a04",
+    "storage_bucket": "audiochat-25a04.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:533862130981:android:c0622261e810300f0ee6cc",
+        "android_client_info": {
+          "package_name": "com.amigos.audio_chat"
+        }
+      },
+      "api_key": [
+        {
+          "current_key": "AIzaSyAjw9V1exXC36eouO0PA3Hz4Fl8tN5Y7P0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
