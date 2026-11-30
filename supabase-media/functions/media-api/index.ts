@@ -8,6 +8,14 @@ const MAX_FILE = 45 * 1024 * 1024;
 const ALLOWED = new Set([
   "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
   "video/mp4", "video/quicktime", "video/webm",
+  "application/pdf", "text/plain", "text/csv", "application/rtf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/zip", "application/x-7z-compressed",
 ]);
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -36,6 +44,14 @@ function extension(mime: string) {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
     "image/heic": "heic", "image/heif": "heif",
     "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm",
+    "application/pdf": "pdf", "text/plain": "txt", "text/csv": "csv",
+    "application/rtf": "rtf", "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/zip": "zip", "application/x-7z-compressed": "7z",
   };
   return map[mime] ?? "bin";
 }
@@ -298,9 +314,10 @@ Deno.serve(async (req: Request) => {
       const sender = (req.headers.get("x-audiochat-sender") ?? "Usuario").slice(0, 80);
       const duration = Number(req.headers.get("x-audiochat-duration-ms") ?? 0);
       if (!/^[0-9a-f-]{36}$/i.test(topicId) || !/^[0-9a-f-]{36}$/i.test(mediaId) ||
-          !["photo", "video"].includes(kind) || !ALLOWED.has(mime) ||
+          !["photo", "video", "document"].includes(kind) || !ALLOWED.has(mime) ||
           (kind === "photo" && !mime.startsWith("image/")) ||
-          (kind === "video" && !mime.startsWith("video/"))) {
+          (kind === "video" && !mime.startsWith("video/")) ||
+          (kind === "document" && (mime.startsWith("image/") || mime.startsWith("video/")))) {
         return json({ error: "Tipo de archivo o identificador no válido." }, 400);
       }
       const bytes = new Uint8Array(await req.arrayBuffer());
