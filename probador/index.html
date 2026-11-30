@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probador AudioChat</title>
+<style>
+  :root{--bg:#1a1326;--card:#251a36;--fg:#f1ecf8;--mut:#a99bbd;--acc:#8b5cf6;--mine:#4c2f86;--their:#33264a;--bad:#f87171;--ok:#4ade80}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;padding:12px;max-width:560px;margin-inline:auto}
+  h1{font-size:20px;margin:4px 0 2px}
+  p.s{color:var(--mut);margin:0 0 12px;font-size:14px}
+  .card{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px}
+  label{display:block;font-size:13px;color:var(--mut);margin:8px 0 2px}
+  input,select,button{width:100%;font:inherit;padding:10px;border-radius:8px;border:1px solid #4a3a66;background:#120c1c;color:var(--fg)}
+  button{background:var(--acc);border:0;font-weight:600;margin-top:8px}
+  button.sec{background:#3a2c55}
+  button.rec{background:#dc2626}
+  .row{display:flex;gap:8px}.row>*{flex:1}
+  #log{height:300px;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:4px}
+  .m{max-width:85%;padding:8px 10px;border-radius:10px;background:var(--their);align-self:flex-start;word-break:break-word}
+  .m.me{background:var(--mine);align-self:flex-end}
+  .m small{display:block;color:var(--mut);font-size:11px;margin-bottom:2px}
+  audio{width:220px;max-width:100%}
+  #st{min-height:20px;font-size:13px}
+  .err{color:var(--bad)}.ok{color:var(--ok)}
+</style>
+</head>
+<body>
+<h1>Probador AudioChat</h1>
+<p class="s">Escribe y graba como si fueras tu amigo. No es la app: solo envía mensajes a tu sala.</p>
+
+<div class="card" id="cfg">
+  <label for="url">URL de Supabase</label>
+  <input id="url" placeholder="https://xxxx.supabase.co" autocapitalize="off" autocorrect="off">
+  <label for="key">Clave pública (publishable / anon)</label>
+  <input id="key" placeholder="sb_publishable_..." autocapitalize="off" autocorrect="off">
+  <label for="room">Código de sala (el mismo de la app)</label>
+  <input id="room" autocapitalize="off" autocorrect="off">
+  <label for="name">Nombre del amigo de prueba</label>
+  <input id="name" value="Amigo de prueba">
+  <button id="go">Conectar</button>
+</div>
+
+<div class="card" id="chat" hidden>
+  <label for="topic">Tema</label>
+  <select id="topic"></select>
+  <div id="log"></div>
+  <div class="row"><input id="txt" placeholder="Escribe un mensaje"><button id="send" style="flex:0 0 90px;margin:0">Enviar</button></div>
+  <button id="rec">🎙 Mantén pulsado para grabar</button>
+  <div id="st"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {get:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+['url','key','room','name'].forEach(k=>{const v=store.get('p_'+k); if(v) $(k).value=v;});
+let base, key, room, name, timer, topicId;
+const sid = store.get('p_sid') || ('web-' + Math.random().toString(36).slice(2,10)); store.set('p_sid', sid);
+
+const status = (t, c) => { $('st').textContent = t; $('st').className = c||''; };
+const uuid = () => crypto.randomUUID();
+const hdr = (extra) => Object.assign({apikey:key, Authorization:'Bearer '+key}, extra||{});
+
+async function api(path, opt){
+  const r = await fetch(base+path, opt);
+  if(!r.ok) throw new Error(r.status+' '+(await r.text()).slice(0,150));
+  return r;
+}
+
+$('go').onclick = async () => {
+  base = $('url').value.trim().replace(/^(https?:\/\/[^\/]+).*$/, '$1');
+  key = $('key').value.trim(); room = $('room').value.trim().toLowerCase(); name = $('name').value.trim() || 'Amigo de prueba';
+  if(!base || !key || room.length < 4){ alert('Rellena URL, clave y código (mín. 4 letras)'); return; }
+  ['url','key','room','name'].forEach(k=>store.set('p_'+k, $(k).value.trim()));
+  try{
+    const t = await (await api('/rest/v1/topics?select=id,name,emoji&room=eq.'+encodeURIComponent(room)+'&order=created_at', {headers:hdr()})).json();
+    $('topic').innerHTML = t.map(x=>`<option value="${x.id}">${x.emoji||''} ${x.name}</option>`).join('');
+    if(!t.length){ alert('No hay temas en esa sala. Revisa el código.'); return; }
+    $('cfg').hidden = true; $('chat').hidden = false;
+    topicId = $('topic').value; poll(); clearInterval(timer); timer = setInterval(poll, 3000);
+    status('Conectado', 'ok');
+  }catch(e){ alert('No se pudo conectar: '+e.message); }
+};
+$('topic').onchange = () => { topicId = $('topic').value; $('log').innerHTML=''; poll(); };
+
+async function poll(){
+  try{
+    const m = await (await api('/rest/v1/messages?select=*&topic_id=eq.'+topicId+'&order=created_at.desc&limit=30', {headers:hdr()})).json();
+    m.reverse();
+    const log = $('log'), down = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
+    const ids = m.map(x=>x.id).join();
+    if(log.dataset.ids === ids) return; log.dataset.ids = ids;
+    log.innerHTML = '';
+    for(const x of m){
+      const d = document.createElement('div'); d.className = 'm' + (x.sender_id===sid?' me':'');
+      const s = document.createElement('small'); s.textContent = x.sender_name; d.appendChild(s);
+      if(x.kind==='audio' && x.audio_url){ const a = document.createElement('audio'); a.controls = true; a.preload='none'; a.src = x.audio_url; d.appendChild(a); }
+      else d.appendChild(document.createTextNode(x.body || (x.kind==='audio' ? '(audio caducado)' : '')));
+      log.appendChild(d);
+    }
+    if(down) log.scrollTop = log.scrollHeight;
+  }catch(e){ status('Sin conexión: '+e.message, 'err'); }
+}
+
+async function insertMsg(row){
+  await api('/rest/v1/messages', {method:'POST', headers:hdr({'Content-Type':'application/json', Prefer:'return=minimal'}),
+    body: JSON.stringify(Object.assign({id:uuid(), room, topic_id:topicId, sender_id:sid, sender_name:name}, row))});
+  $('log').dataset.ids=''; poll();
+}
+
+$('send').onclick = async () => {
+  const t = $('txt').value.trim(); if(!t) return;
+  try{ await insertMsg({kind:'text', body:t}); $('txt').value=''; status('Texto enviado','ok'); }
+  catch(e){ status('Error: '+e.message,'err'); }
+};
+
+// Grabación con el micrófono del navegador
+let mr, chunks=[], t0=0, stream;
+async function startRec(){
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    mr = new MediaRecorder(stream); chunks=[];
+    mr.ondataavailable = e => chunks.push(e.data);
+    mr.onstop = upload; t0 = Date.now(); mr.start();
+    $('rec').classList.add('rec'); $('rec').textContent = '⏺ Grabando… suelta para enviar';
+  }catch(e){ status('No hay permiso de micrófono: '+e.message,'err'); }
+}
+function stopRec(){
+  if(mr && mr.state==='recording'){ mr.stop(); stream.getTracks().forEach(t=>t.stop()); }
+  $('rec').classList.remove('rec'); $('rec').textContent = '🎙 Mantén pulsado para grabar';
+}
+async function upload(){
+  const ms = Date.now()-t0; if(ms<700){ status('Muy corto, no se envía'); return; }
+  const type = (mr.mimeType||'audio/webm').split(';')[0];
+  const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+  const blob = new Blob(chunks,{type});
+  const path = `${topicId}/${uuid()}_${sid}.${ext}`;
+  try{
+    status('Subiendo audio…');
+    await api('/storage/v1/object/audios/'+path, {method:'POST', headers:hdr({'Content-Type':type}), body:blob});
+    await insertMsg({kind:'audio', audio_url: base+'/storage/v1/object/public/audios/'+path, duration_ms:ms, size_bytes:blob.size});
+    status('Audio enviado','ok');
+  }catch(e){ status('Error: '+e.message,'err'); }
+}
+const r = $('rec');
+r.addEventListener('pointerdown', e=>{e.preventDefault(); startRec();});
+['pointerup','pointerleave','pointercancel'].forEach(ev=>r.addEventListener(ev, stopRec));
+r.addEventListener('contextmenu', e=>e.preventDefault());
+</script>
+</body>
+</html>
