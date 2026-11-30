@@ -9,6 +9,7 @@ type MessageRow = {
   sender_name: string;
   kind: "audio" | "text";
   body?: string | null;
+  important?: boolean | null;
 };
 
 let cachedAccessToken = "";
@@ -81,6 +82,20 @@ Deno.serve(async (req) => {
       throw new Error("Firebase service account JSON is incomplete");
     }
 
+    // Resolve the human-readable chat name from the message topic.
+    const { data: topic, error: topicError } = await supabase
+      .from("topics")
+      .select("name")
+      .eq("id", message.topic_id)
+      .eq("room", message.room)
+      .maybeSingle();
+    if (topicError) throw topicError;
+    const topicName = String(topic?.name ?? "Chat").trim() || "Chat";
+    const isImportant = message.important === true || topicName.toLowerCase() === "importante";
+    const notificationTitle = isImportant
+      ? (topicName.toLowerCase() === "importante" ? "❗ Importante" : "❗ " + topicName)
+      : topicName;
+
     const { data: devices, error } = await supabase
       .from("push_tokens")
       .select("device_id,token")
@@ -93,9 +108,10 @@ Deno.serve(async (req) => {
     if (recipients.length === 0) return Response.json({ sent: 0 });
 
     const accessToken = await firebaseAccessToken(serviceAccount);
-    const body = message.kind === "audio"
-      ? "🎤 Audio nuevo"
-      : String(message.body ?? "Mensaje nuevo").slice(0, 180);
+    const preview = message.kind === "audio"
+      ? "🎤 Ha enviado un mensaje de voz"
+      : String(message.body ?? "Mensaje nuevo").trim().slice(0, 150);
+    const body = (message.sender_name + ": " + preview).slice(0, 180);
     let sent = 0;
     const invalidTokens: string[] = [];
 
@@ -112,7 +128,7 @@ Deno.serve(async (req) => {
             message: {
               token: device.token,
               notification: {
-                title: message.sender_name,
+                title: notificationTitle,
                 body,
               },
               data: {
