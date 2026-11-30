@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
@@ -3328,33 +3330,34 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _pickAndSendMedia(String kind) async {
+  static const Map<String, String> _mediaMimeTypes = {
+    'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
+    'webp': 'image/webp', 'heic': 'image/heic', 'heif': 'image/heif',
+    'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm',
+    'pdf': 'application/pdf', 'txt': 'text/plain', 'csv': 'text/csv',
+    'rtf': 'application/rtf', 'doc': 'application/msword',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xls': 'application/vnd.ms-excel',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'ppt': 'application/vnd.ms-powerpoint',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'zip': 'application/zip', '7z': 'application/x-7z-compressed',
+  };
+
+  Future<void> _uploadMediaFile(String kind, File file, String filename) async {
     if (_mediaBusy) return;
-    final photo = kind == 'photo';
-    final selectedFile = await openFile(acceptedTypeGroups: [
-      XTypeGroup(
-        label: photo ? 'Imágenes' : 'Vídeos',
-        extensions: photo
-            ? ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
-            : ['mp4', 'mov', 'webm'],
-        mimeTypes: [photo ? 'image/*' : 'video/*'],
-      ),
-    ]);
-    if (selectedFile == null) return;
-    final ext = selectedFile.name.split('.').last.toLowerCase();
-    const mimeTypes = {
-      'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
-      'webp': 'image/webp', 'heic': 'image/heic', 'heif': 'image/heif',
-      'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm',
-    };
-    final mime = mimeTypes[ext];
-    if (mime == null || (photo != mime.startsWith('image/'))) {
+    final ext = filename.split('.').last.toLowerCase();
+    final mime = _mediaMimeTypes[ext];
+    if (mime == null ||
+        (kind == 'photo' && !mime.startsWith('image/')) ||
+        (kind == 'video' && !mime.startsWith('video/')) ||
+        (kind == 'document' && (mime.startsWith('image/') || mime.startsWith('video/')))) {
       snack(context, 'Formato de archivo no compatible');
       return;
     }
-    final file = File(selectedFile.path);
-    if (await file.length() > MediaService.maxFileBytes) {
-      snack(context, 'El archivo supera el máximo de 45 MB');
+    final length = await file.length();
+    if (length <= 0 || length > MediaService.maxFileBytes) {
+      snack(context, 'El archivo debe ocupar menos de 45 MB');
       return;
     }
     setState(() => _mediaBusy = true);
@@ -3365,16 +3368,48 @@ class _ChatScreenState extends State<ChatScreen> {
       );
       await _refreshMedia();
       if (mounted) {
+        final label = kind == 'photo' ? 'Foto' : kind == 'video' ? 'Vídeo' : 'Documento';
         snack(context, uploaded
-            ? (photo ? 'Foto enviada' : 'Vídeo enviado')
-            : (photo
-                ? 'Foto guardada en el móvil. Esperando conexión o espacio para subirla.'
-                : 'Vídeo guardado en el móvil. Esperando conexión o espacio para subirlo.'));
+            ? '$label enviado'
+            : '$label guardado en el móvil. Esperando conexión o espacio para subirlo.');
       }
     } catch (e) {
       if (mounted) snack(context, 'No se pudo guardar el archivo para enviarlo: $e');
     } finally {
       if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  Future<void> _pickAndSendMedia(String kind) async {
+    if (_mediaBusy) return;
+    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    final selectedFile = kind == 'document'
+        ? await openFile()
+        : await openFile(acceptedTypeGroups: [
+            XTypeGroup(
+              label: kind == 'photo' ? 'Imágenes' : 'Vídeos',
+              extensions: kind == 'photo'
+                  ? ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
+                  : ['mp4', 'mov', 'webm'],
+              mimeTypes: [kind == 'photo' ? 'image/*' : 'video/*'],
+            ),
+          ]);
+    if (selectedFile == null) return;
+    await _uploadMediaFile(kind, File(selectedFile.path), selectedFile.name);
+  }
+
+  Future<void> _captureMedia(String kind) async {
+    if (_mediaBusy) return;
+    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    try {
+      final picker = ImagePicker();
+      final XFile? captured = kind == 'photo'
+          ? await picker.pickImage(source: ImageSource.camera, imageQuality: 92)
+          : await picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 5));
+      if (captured == null) return;
+      await _uploadMediaFile(kind, File(captured.path), captured.name);
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo abrir la cámara: $e');
     }
   }
 
@@ -4113,10 +4148,18 @@ class _ChatScreenState extends State<ChatScreen> {
                     icon: _mediaBusy
                         ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.attach_file),
-                    onSelected: _pickAndSendMedia,
+                    onSelected: (value) {
+                      if (value == 'camera_photo') _captureMedia('photo');
+                      else if (value == 'camera_video') _captureMedia('video');
+                      else _pickAndSendMedia(value);
+                    },
                     itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'photo', child: ListTile(leading: Icon(Icons.image), title: Text('Enviar foto'))),
-                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Enviar vídeo'))),
+                      PopupMenuItem(value: 'camera_photo', child: ListTile(leading: Icon(Icons.photo_camera), title: Text('Hacer foto'))),
+                      PopupMenuItem(value: 'camera_video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Grabar vídeo'))),
+                      PopupMenuDivider(),
+                      PopupMenuItem(value: 'photo', child: ListTile(leading: Icon(Icons.image), title: Text('Elegir foto'))),
+                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.video_library), title: Text('Elegir vídeo'))),
+                      PopupMenuItem(value: 'document', child: ListTile(leading: Icon(Icons.insert_drive_file), title: Text('Enviar documento'))),
                     ],
                   ),
                   Expanded(
