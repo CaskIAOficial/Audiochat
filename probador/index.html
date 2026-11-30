@@ -88,6 +88,22 @@ $('go').onclick = async () => {
 };
 $('topic').onchange = () => { topicId = $('topic').value; $('log').innerHTML=''; poll(); };
 
+async function markImportant(messageId, preview){
+  try{
+    await api('/rest/v1/messages?id=eq.'+encodeURIComponent(messageId), {
+      method:'PATCH',
+      headers:hdr({'Content-Type':'application/json',Prefer:'return=minimal'}),
+      body:JSON.stringify({important:true})
+    });
+    const r=await api('/functions/v1/send-alert',{
+      method:'POST',headers:hdr({'Content-Type':'application/json'}),
+      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:'important',message_preview:preview||'Te ha enviado un mensaje muy importante.'})
+    });
+    status('Mensaje marcado como MUY IMPORTANTE y aviso enviado','ok');
+    $('log').dataset.ids=''; poll();
+  }catch(e){status('No se pudo marcar como importante: '+e.message,'err');}
+}
+
 async function poll(){
   try{
     const m = await (await api('/rest/v1/messages?select=*&topic_id=eq.'+topicId+'&order=created_at.desc&limit=30', {headers:hdr()})).json();
@@ -99,8 +115,17 @@ async function poll(){
     for(const x of m){
       const d = document.createElement('div'); d.className = 'm' + (x.sender_id===sid?' me':'');
       const s = document.createElement('small'); s.textContent = x.sender_name; d.appendChild(s);
+      if(x.important===true){
+        const badge=document.createElement('small'); badge.textContent='❗ MUY IMPORTANTE'; badge.style.color='#f87171'; d.appendChild(badge);
+      }
       if(x.kind==='audio' && x.audio_url){ const a = document.createElement('audio'); a.controls = true; a.preload='none'; a.src = x.audio_url; d.appendChild(a); }
       else d.appendChild(document.createTextNode(x.body || (x.kind==='audio' ? '(audio caducado)' : '')));
+      if(x.sender_id===sid && x.important!==true){
+        const imp=document.createElement('button'); imp.type='button'; imp.className='sec'; imp.style.width='auto'; imp.style.fontSize='12px';
+        imp.textContent='❗ Marcar MUY IMPORTANTE';
+        imp.onclick=()=>markImportant(x.id,x.kind==='audio'?'🎤 Ha enviado un mensaje de voz':(x.body||'Mensaje muy importante'));
+        d.appendChild(imp);
+      }
       log.appendChild(d);
     }
     if(down) log.scrollTop = log.scrollHeight;
