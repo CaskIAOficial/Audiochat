@@ -2966,7 +2966,7 @@ class _ChatScreenState extends State<ChatScreen> {
         for (final m in mine) {
           final preview = m['kind'] == 'audio'
               ? '🎤 Ha enviado un mensaje de voz'
-              : '${m['sender_name']}: ${m['body'] ?? 'Mensaje muy importante'}';
+              : '${m['body'] ?? 'Mensaje muy importante'}';
           await sb.functions.invoke('send-alert', body: {
             'room': room,
             'topic_id': topicId,
