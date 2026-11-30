@@ -59,28 +59,37 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Delete every server-side audio object through Supabase Storage's API.
-    let deletedFiles = 0;
-    for (;;) {
-      const { data: objects, error: listError } = await supabase
-        .schema("storage")
-        .from("objects")
-        .select("name")
-        .eq("bucket_id", "audios")
-        .order("name", { ascending: true })
-        .limit(500);
-      if (listError) throw listError;
-      const names = (objects ?? [])
-        .map((item) => item.name)
-        .filter((name) => typeof name === "string");
-      if (names.length === 0) break;
-
-      for (let i = 0; i < names.length; i += 100) {
-        const batch = names.slice(i, i + 100);
-        const { error: removeError } = await supabase.storage.from("audios").remove(batch);
-        if (removeError) throw removeError;
-        deletedFiles += batch.length;
+    // Walk every folder through the Storage API, without depending on direct
+    // PostgREST access to the internal storage.objects table.
+    const allPaths: string[] = [];
+    async function collectPaths(prefix: string): Promise<void> {
+      let offset = 0;
+      for (;;) {
+        const { data: entries, error: listError } = await supabase.storage
+          .from("audios")
+          .list(prefix, { limit: 1000, offset, sortBy: { column: "name", order: "asc" } });
+        if (listError) throw listError;
+        const batch = entries ?? [];
+        for (const entry of batch) {
+          const path = prefix ? prefix + "/" + entry.name : entry.name;
+          if (entry.id === null) {
+            await collectPaths(path);
+          } else {
+            allPaths.push(path);
+          }
+        }
+        if (batch.length < 1000) break;
+        offset += batch.length;
       }
+    }
+    await collectPaths("");
+
+    let deletedFiles = 0;
+    for (let i = 0; i < allPaths.length; i += 100) {
+      const batch = allPaths.slice(i, i + 100);
+      const { error: removeError } = await supabase.storage.from("audios").remove(batch);
+      if (removeError) throw removeError;
+      deletedFiles += batch.length;
     }
 
     // Preserve this allowlist so the owner can perform another reset later.
