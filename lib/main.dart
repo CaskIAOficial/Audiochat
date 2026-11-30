@@ -2081,6 +2081,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       no: 'No',
     );
     if (!ok) return;
+    if (_firebaseReady && room.isNotEmpty) {
+      try {
+        await sb.functions.invoke('register-device', body: {
+          'room': room,
+          'device_id': deviceId,
+          'action': 'unregister',
+        });
+      } catch (e) {
+        debugPrint('Audiochat: no se pudo retirar el dispositivo de la sala: $e');
+      }
+    }
     await prefs.remove('room');
     await prefs.remove('name');
     if (!mounted) return;
