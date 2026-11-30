@@ -3006,6 +3006,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_mediaLoading || room.isEmpty) return;
     _mediaLoading = true;
     try {
+      // Dar prioridad a los archivos que el usuario dejó pendientes: se
+      // reintentan antes de continuar con la sincronización de la galería.
+      await mediaService.flushPendingUploads();
       final result = await mediaService.list(room, deviceId, topicId);
       mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
       mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
@@ -3088,14 +3091,20 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     setState(() => _mediaBusy = true);
     try {
-      await mediaService.upload(
+      final uploaded = await mediaService.upload(
         room: room, deviceId: deviceId, topicId: topicId,
         mediaId: newUuid(), sender: myName, kind: kind, mime: mime, file: file,
       );
       await _refreshMedia();
-      if (mounted) snack(context, photo ? 'Foto enviada' : 'Vídeo enviado');
+      if (mounted) {
+        snack(context, uploaded
+            ? (photo ? 'Foto enviada' : 'Vídeo enviado')
+            : (photo
+                ? 'Foto guardada en el móvil. Esperando conexión o espacio para subirla.'
+                : 'Vídeo guardado en el móvil. Esperando conexión o espacio para subirlo.'));
+      }
     } catch (e) {
-      if (mounted) snack(context, 'No se pudo enviar el archivo: $e');
+      if (mounted) snack(context, 'No se pudo guardar el archivo para enviarlo: $e');
     } finally {
       if (mounted) setState(() => _mediaBusy = false);
     }
