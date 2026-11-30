@@ -1482,7 +1482,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
     prefs.setInt('imp_remind', now);
-    notify('❗ Tema Importante', text);
+    notify('❗ Tema Importante', text, topicId: '${imp.first['id']}', messageId: 'important-reminder-$now');
   }
 
   // ── Peticiones de audios entre los dos móviles ──
