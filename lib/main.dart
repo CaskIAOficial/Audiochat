@@ -8,6 +8,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:file_selector/file_selector.dart' show openFile, XTypeGroup;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -89,6 +90,14 @@ BoxDecoration chatBgDecoration(String topicId) {
 
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
+const _notificationSettingsChannel = MethodChannel('audiochat/notification_settings');
+const _notificationToneChannels = <String, (String, String)>{
+  'normal': ('mensajes', 'Mensajes normales'), 'buzz': ('audiochat_buzzer_v4', 'Zumbador'),
+  'topic_important': ('audiochat_topic_important_v4', 'Importante'), 'important': ('audiochat_important_v4', 'MUY IMPORTANTE'),
+};
+Future<void> _openSystemNotificationChannel(String channelId) async =>
+    _notificationSettingsChannel.invokeMethod<void>('openChannelSettings', {'channelId': channelId});
+
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
 String? _pendingNotificationTopicId;
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
@@ -122,20 +131,15 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     final isBuzz = alertType == 'buzz';
     final isTopicImportant = alertType == 'topic_important';
     final channelId = isBuzz
-        ? 'audiochat_buzzer_v3'
+        ? 'audiochat_buzzer_v4'
         : isTopicImportant
-            ? 'audiochat_topic_important_v3'
-            : 'audiochat_important_v3';
+            ? 'audiochat_topic_important_v4'
+            : 'audiochat_important_v4';
     final channelName = isBuzz
         ? 'Zumbador'
         : isTopicImportant
             ? 'Tema Importante'
             : 'Mensajes MUY IMPORTANTES';
-    final soundName = isBuzz
-        ? 'audiochat_buzzer'
-        : isTopicImportant
-            ? 'audiochat_topic_important'
-            : 'audiochat_important';
     await backgroundNotifier.show(
       _stableNotificationId(data['alert_id'] ?? '${topicId}_$alertType'),
       title,
@@ -152,7 +156,6 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
           importance: Importance.max,
           priority: Priority.max,
           category: AndroidNotificationCategory.alarm,
-          sound: RawResourceAndroidNotificationSound(soundName),
           playSound: true,
           ticker: title,
         ),
@@ -778,20 +781,15 @@ Future<void> showSpecialAlert({
   final isBuzz = alertType == 'buzz';
   final isTopicImportant = alertType == 'topic_important';
   final channelId = isBuzz
-      ? 'audiochat_buzzer_v3'
+      ? 'audiochat_buzzer_v4'
       : isTopicImportant
-          ? 'audiochat_topic_important_v3'
-          : 'audiochat_important_v3';
+          ? 'audiochat_topic_important_v4'
+          : 'audiochat_important_v4';
   final channelName = isBuzz
       ? 'Zumbador'
       : isTopicImportant
           ? 'Tema Importante'
           : 'Mensajes MUY IMPORTANTES';
-  final soundName = isBuzz
-      ? 'audiochat_buzzer'
-      : isTopicImportant
-          ? 'audiochat_topic_important'
-          : 'audiochat_important';
   await notifier.show(
     _stableNotificationId(alertId),
     title,
@@ -808,7 +806,6 @@ Future<void> showSpecialAlert({
         importance: Importance.max,
         priority: Priority.max,
         category: AndroidNotificationCategory.alarm,
-        sound: RawResourceAndroidNotificationSound(soundName),
         playSound: true,
         ticker: title,
       ),
@@ -1329,36 +1326,13 @@ Future<void> main() async {
       importance: Importance.high,
     ),
   );
-  await androidNotifications?.createNotificationChannel(
-    AndroidNotificationChannel(
-      'audiochat_important_v3',
-      'Mensajes MUY IMPORTANTES',
-      description: 'Mensajes marcados como muy importantes',
-      importance: Importance.max,
-      playSound: true,
-      sound: const RawResourceAndroidNotificationSound('audiochat_important'),
-    ),
-  );
-  await androidNotifications?.createNotificationChannel(
-    AndroidNotificationChannel(
-      'audiochat_topic_important_v3',
-      'Tema Importante',
-      description: 'Avisos del tema Importante',
-      importance: Importance.max,
-      playSound: true,
-      sound: const RawResourceAndroidNotificationSound('audiochat_topic_important'),
-    ),
-  );
-  await androidNotifications?.createNotificationChannel(
-    AndroidNotificationChannel(
-      'audiochat_buzzer_v3',
-      'Zumbador',
-      description: 'Avisos urgentes para entrar en un tema',
-      importance: Importance.max,
-      playSound: true,
-      sound: const RawResourceAndroidNotificationSound('audiochat_buzzer'),
-    ),
-  );
+  // Canales nuevos sin tono fijado: Android permite seleccionar sonidos del sistema.
+  await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
+    'audiochat_important_v4', 'MUY IMPORTANTE', description: 'Mensajes marcados expresamente como muy importantes', importance: Importance.max));
+  await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
+    'audiochat_topic_important_v4', 'Importante', description: 'Avisos del tema Importante', importance: Importance.max));
+  await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
+    'audiochat_buzzer_v4', 'Zumbador', description: 'Avisos urgentes para entrar en un tema', importance: Importance.max));
   if (_firebaseReady) {
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       final topicId = message.data['topic_id']?.toString().trim();
@@ -1453,12 +1427,90 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           ),
           useMaterial3: true,
         ),
-        home: logged
-            ? HomeScreen(key: ValueKey('$room|$deviceId'), onLogout: refresh)
-            : SetupScreen(onDone: refresh),
+        home: NotificationToneSetupGate(
+          child: logged
+              ? HomeScreen(key: ValueKey('$room|$deviceId'), onLogout: refresh)
+              : SetupScreen(onDone: refresh),
+        ),
       ),
     );
   }
+}
+
+// Desde Ajustes se puede cambiar cualquier tono sin repetir el asistente inicial.
+Future<void> showNotificationToneSettings(BuildContext context) async {
+  final entries = <(String, String, String)>[
+    ('normal', 'Mensajes normales', 'Avisos de mensajes y audios.'),
+    ('buzz', 'Zumbador', 'Llamadas desde un tema.'),
+    ('topic_important', 'Importante', 'Avisos del tema Importante.'),
+    ('important', 'MUY IMPORTANTE', 'Mensajes marcados como muy importantes.'),
+  ];
+  await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+    title: const Text('Tonos de notificación'),
+    content: Column(mainAxisSize: MainAxisSize.min, children: [
+      for (final entry in entries) ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(entry.$2), subtitle: Text(entry.$3),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          Navigator.pop(dialogContext);
+          try { await _openSystemNotificationChannel(_notificationToneChannels[entry.$1]!.$1); }
+          catch (e) { if (context.mounted) snack(context, 'No se pudieron abrir los tonos de Android: $e'); }
+        },
+      ),
+    ]),
+    actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cerrar'))],
+  ));
+}
+
+// Configuración inicial obligatoria de tonos del sistema Android.
+Future<void> showNotificationToneSetup(BuildContext context, {bool force = false}) async {
+  if (!force && prefs.getBool('notification_tones_configured') == true) return;
+  final opened = <String>{};
+  final entries = <(String, String, String)>[
+    ('normal', 'Mensajes normales', 'Avisos agrupados de mensajes y audios nuevos.'),
+    ('buzz', 'Zumbador', 'Cuando tu amigo pulsa el zumbador para llamarte a un tema.'),
+    ('topic_important', 'Importante', 'Avisos del tema especial llamado Importante.'),
+    ('important', 'MUY IMPORTANTE', 'Mensajes marcados expresamente como MUY IMPORTANTES.'),
+  ];
+  await showDialog<void>(context: context, barrierDismissible: false,
+    builder: (dialogContext) => StatefulBuilder(builder: (context, refresh) => AlertDialog(
+      title: const Text('Configura tus tonos'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Elige un sonido del teléfono para cada tipo de aviso. Pulsa “Elegir tono”, cambia el sonido en los ajustes de Android y vuelve a Audiochat. La elección se guarda solo en este móvil.'),
+        const SizedBox(height: 12),
+        for (final entry in entries) ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(opened.contains(entry.$1) ? Icons.check_circle : Icons.notifications, color: opened.contains(entry.$1) ? Colors.green : null),
+          title: Text(entry.$2), subtitle: Text(entry.$3),
+          trailing: TextButton(onPressed: () async {
+            try { await _openSystemNotificationChannel(_notificationToneChannels[entry.$1]!.$1); refresh(() => opened.add(entry.$1)); }
+            catch (e) { if (context.mounted) snack(context, 'No se pudieron abrir los tonos de Android: $e'); }
+          }, child: const Text('Elegir tono')),
+        ),
+      ])),
+      actions: [FilledButton(onPressed: opened.length == entries.length ? () async {
+        await prefs.setBool('notification_tones_configured', true);
+        if (dialogContext.mounted) Navigator.pop(dialogContext);
+      } : null, child: const Text('Guardar y continuar'))],
+    )),
+  );
+}
+class NotificationToneSetupGate extends StatefulWidget {
+  final Widget child;
+  const NotificationToneSetupGate({super.key, required this.child});
+  @override State<NotificationToneSetupGate> createState() => _NotificationToneSetupGateState();
+}
+class _NotificationToneSetupGateState extends State<NotificationToneSetupGate> {
+  bool _shown = false;
+  @override void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_shown && prefs.getBool('notification_tones_configured') != true) {
+      _shown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) showNotificationToneSetup(context); });
+    }
+  }
+  @override Widget build(BuildContext context) => widget.child;
 }
 
 // ───────────────────────── Pantalla de entrada ─────────────────────────
@@ -2519,6 +2571,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: _import,
           ),
           const Divider(height: 32),
+          ListTile(
+            leading: const Icon(Icons.notifications_active_outlined),
+            title: const Text('Tonos de notificación'),
+            subtitle: const Text('Cambiar el sonido de cada tipo de aviso'),
+            onTap: () => showNotificationToneSettings(context),
+          ),
           ListTile(
             leading: const Icon(Icons.palette_outlined),
             title: const Text('Apariencia de la app'),

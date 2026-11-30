@@ -42,10 +42,6 @@ jobs:
       - name: Ajustar Android
         run: |
           python3 .github/patch_android.py
-          test -s android/app/src/main/res/raw/audiochat_buzzer.wav
-          test -s android/app/src/main/res/raw/audiochat_topic_important.wav
-          test -s android/app/src/main/res/raw/audiochat_important.wav
-          file android/app/src/main/res/raw/*.wav
 
       # Misma firma en todas las versiones: así Android permite actualizar encima
       - name: Firma fija
