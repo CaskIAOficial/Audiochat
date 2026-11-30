@@ -51,16 +51,16 @@ jobs:
 
       - run: flutter pub get
 
-      # Los artefactos de PR toman la versión publicada más reciente;
-      # los builds de main usan su número de release.
+      # La siguiente versión siempre es la última Release publicada + 1.
+      # Los APK de PR y los de main comparten la misma numeración secuencial.
       - name: Compilar APK
+        id: version
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            LATEST_TAG=$(curl -fsSL https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest | jq -r '.tag_name')
-            BUILD_NUMBER="${LATEST_TAG#v}"
-          else
-            BUILD_NUMBER="$GITHUB_RUN_NUMBER"
-          fi
+          LATEST_TAG=$(curl -fsSL https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest | jq -r '.tag_name')
+          LATEST_NUMBER="${LATEST_TAG#v}"
+          BUILD_NUMBER=$((LATEST_NUMBER + 1))
+          echo "Preparando Audiochat v$BUILD_NUMBER"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           flutter build apk --release \
             --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
@@ -76,6 +76,6 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ github.run_number }}
-          name: AudioChat v${{ github.run_number }}
+          tag_name: v${{ steps.version.outputs.build_number }}
+          name: AudioChat v${{ steps.version.outputs.build_number }}
           files: build/app/outputs/flutter-apk/app-release.apk

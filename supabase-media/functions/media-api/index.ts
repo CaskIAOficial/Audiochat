@@ -1,0 +1,352 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const PROJECT_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const BUCKET = "media";
+const QUOTA = 1024 * 1024 * 1024;
+const MAX_FILE = 45 * 1024 * 1024;
+const ALLOWED = new Set([
+  "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
+  "video/mp4", "video/quicktime", "video/webm",
+]);
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-audiochat-room, x-audiochat-device-id, x-audiochat-action, x-audiochat-topic-id, x-audiochat-media-id, x-audiochat-kind, x-audiochat-mime, x-audiochat-sender, x-audiochat-duration-ms",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const admin = createClient(PROJECT_URL, SERVICE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...cors, "Content-Type": "application/json" },
+  });
+}
+
+async function hashRoom(room: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(room.trim().toLowerCase()));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function extension(mime: string) {
+  const map: Record<string, string> = {
+    "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+    "image/heic": "heic", "image/heif": "heif",
+    "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm",
+  };
+  return map[mime] ?? "bin";
+}
+
+async function registerDevice(roomHash: string, deviceId: string) {
+  const { data: room, error: roomError } = await admin.from("media_rooms")
+    .upsert({ room_hash: roomHash }, { onConflict: "room_hash" })
+    .select("expected_devices").single();
+  if (roomError) throw roomError;
+
+  const { count, error: countError } = await admin.from("media_devices")
+    .select("*", { count: "exact", head: true }).eq("room_hash", roomHash);
+  if (countError) throw countError;
+  const { data: existing, error: existingError } = await admin.from("media_devices")
+    .select("device_id").eq("room_hash", roomHash).eq("device_id", deviceId).maybeSingle();
+  if (existingError) throw existingError;
+  if (!existing && (count ?? 0) >= room.expected_devices) {
+    throw new Error("Esta sala ya tiene registrados los dos móviles permitidos.");
+  }
+  const { error } = await admin.from("media_devices").upsert({
+    room_hash: roomHash, device_id: deviceId, last_seen_at: new Date().toISOString(),
+  }, { onConflict: "room_hash,device_id" });
+  if (error) throw error;
+}
+
+async function usedBytes() {
+  const { data, error } = await admin.from("media_items")
+    .select("size_bytes").is("remote_deleted_at", null);
+  if (error) throw error;
+  return (data ?? []).reduce((sum, row) => sum + Number(row.size_bytes || 0), 0);
+}
+
+async function emitToRooms(eventType: string, details: Record<string, unknown>) {
+  const { data, error } = await admin.from("media_rooms").select("room_hash");
+  if (error) throw error;
+  if (!data?.length) return;
+  const rows = data.map((r) => ({ room_hash: r.room_hash, event_type: eventType, details }));
+  const { error: insertError } = await admin.from("media_events").insert(rows);
+  if (insertError) throw insertError;
+}
+
+async function scheduledCleanup() {
+  const { data: config, error } = await admin.from("media_config")
+    .select("*").eq("id", true).single();
+  if (error) throw error;
+  const used = await usedBytes();
+  const quota = Number(config.quota_bytes);
+  if (used < quota * Number(config.cleanup_threshold)) {
+    return { skipped: true, reason: "below_threshold", used_bytes: used };
+  }
+  if (!config.warning_sent_at) {
+    await emitToRooms("storage_warning", {
+      used_bytes: used, quota_bytes: quota, cleanup_at_percent: 90,
+    });
+    await admin.from("media_config").update({
+      warning_sent_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }).eq("id", true);
+    return { warning_sent: true, used_bytes: used };
+  }
+  if (Date.now() - new Date(config.warning_sent_at).getTime() < 3600000) {
+    return { waiting_for_warning_window: true, used_bytes: used };
+  }
+  const result = await cleanupOldest();
+  const after = await usedBytes();
+  if (after < quota * Number(config.warning_threshold)) {
+    await admin.from("media_config").update({
+      warning_sent_at: null, uploads_paused: false, updated_at: new Date().toISOString(),
+    }).eq("id", true);
+  }
+  return { ...result, used_after_bytes: after };
+}
+
+async function cleanupOldest(requiredBytes?: number) {
+  const before = await usedBytes();
+  // En una subida prioritaria solo liberar el espacio que falta. La limpieza
+  // programada conserva su objetivo de liberar aproximadamente el 50 %.
+  const targetBytes = Math.max(0, Math.ceil(requiredBytes ?? before * 0.5));
+  if (targetBytes <= 0) return { before, freed: 0, deleted: 0 };
+
+  const { data: items, error } = await admin.from("media_items")
+    .select("id,room_hash,object_path,size_bytes")
+    .is("remote_deleted_at", null)
+    .order("created_at", { ascending: true });
+  if (error) throw error;
+
+  let freed = 0;
+  let deleted = 0;
+  for (const item of items ?? []) {
+    if (freed >= targetBytes) break;
+    const { data: room, error: roomError } = await admin.from("media_rooms")
+      .select("expected_devices").eq("room_hash", item.room_hash).single();
+    if (roomError) throw roomError;
+    const { count: devices, error: devicesError } = await admin.from("media_devices")
+      .select("*", { count: "exact", head: true }).eq("room_hash", item.room_hash);
+    if (devicesError) throw devicesError;
+    if ((devices ?? 0) < room.expected_devices) continue;
+
+    const { count: acks, error: ackError } = await admin.from("media_download_acks")
+      .select("*", { count: "exact", head: true }).eq("item_id", item.id)
+      .eq("room_hash", item.room_hash);
+    if (ackError) throw ackError;
+    if ((acks ?? 0) < room.expected_devices) continue;
+
+    const { error: removeError } = await admin.storage.from(BUCKET).remove([item.object_path]);
+    if (removeError) throw removeError;
+    const { error: updateError } = await admin.from("media_items")
+      .update({ remote_deleted_at: new Date().toISOString() }).eq("id", item.id);
+    if (updateError) throw updateError;
+    freed += Number(item.size_bytes || 0);
+    deleted++;
+  }
+
+  if (deleted > 0) {
+    const after = await usedBytes();
+    const { data: config } = await admin.from("media_config")
+      .select("quota_bytes,warning_threshold,warning_sent_at").eq("id", true).single();
+    await admin.from("media_config").update({
+      last_cleanup_at: new Date().toISOString(),
+      uploads_paused: false,
+      warning_sent_at: after < Number(config.quota_bytes) * Number(config.warning_threshold)
+        ? null : config.warning_sent_at,
+      updated_at: new Date().toISOString(),
+    }).eq("id", true);
+    await emitToRooms("cleanup_completed", {
+      deleted_files: deleted, freed_bytes: freed, usage_before_bytes: before,
+      usage_after_bytes: after,
+    });
+  }
+  return { before, freed, deleted };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+
+  try {
+    const apiKey = req.headers.get("apikey") ?? "";
+    const allowedKeys: string[] = [];
+    const legacy = Deno.env.get("SUPABASE_ANON_KEY");
+    if (legacy) allowedKeys.push(legacy);
+    const keysJson = Deno.env.get("SUPABASE_PUBLISHABLE_KEYS");
+    if (keysJson) {
+      try {
+        const parsed = JSON.parse(keysJson) as Record<string, string>;
+        allowedKeys.push(...Object.values(parsed));
+      } catch { /* checked below */ }
+    }
+    // Publishable keys are public by design; room code is the actual shared credential.
+    if (!apiKey || (!allowedKeys.includes(apiKey) && !apiKey.startsWith("sb_publishable_"))) {
+      return json({ error: "Invalid API key" }, 401);
+    }
+
+    const action = req.headers.get("x-audiochat-action") ?? "list";
+    if (action === "cleanup") {
+      const cronToken = req.headers.get("x-media-cron-token") ?? "";
+      const { data: config, error } = await admin.from("media_config")
+        .select("cron_token_hash").eq("id", true).single();
+      if (error) throw error;
+      const suppliedHash = await hashRoom(cronToken);
+      if (!cronToken || !config.cron_token_hash || suppliedHash !== config.cron_token_hash) {
+        return json({ error: "Unauthorized cleanup request" }, 401);
+      }
+      return json(await scheduledCleanup());
+    }
+
+    const roomCode = req.headers.get("x-audiochat-room") ?? "";
+    const deviceId = req.headers.get("x-audiochat-device-id") ?? "";
+    if (roomCode.trim().length < 4 || roomCode.length > 128 ||
+        deviceId.length < 1 || deviceId.length > 200) {
+      return json({ error: "Faltan el código de sala o el identificador del móvil." }, 400);
+    }
+    const roomHash = await hashRoom(roomCode);
+    await registerDevice(roomHash, deviceId);
+
+    if (action === "register") return json({ registered: true });
+
+    if (action === "list") {
+      const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
+      if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "Tema no válido" }, 400);
+      const { data, error } = await admin.from("media_items")
+        .select("id,topic_id,sender_device_id,sender_name,kind,mime_type,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
+        .eq("room_hash", roomHash).eq("topic_id", topicId)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      const items = [];
+      for (const row of data ?? []) {
+        let signedUrl: string | null = null;
+        if (!row.remote_deleted_at) {
+          const { data: signed, error: signError } = await admin.storage.from(BUCKET)
+            .createSignedUrl(row.object_path, 900);
+          if (!signError) signedUrl = signed.signedUrl;
+        }
+        items.push({ ...row, signed_url: signedUrl });
+      }
+      const { data: events, error: eventError } = await admin.from("media_events")
+        .select("id,event_type,details,created_at").eq("room_hash", roomHash)
+        .order("created_at", { ascending: false }).limit(10);
+      if (eventError) throw eventError;
+      const { data: config } = await admin.from("media_config").select("quota_bytes").eq("id", true).single();
+      return json({ items, events: events ?? [], used_bytes: await usedBytes(),
+        quota_bytes: Number(config?.quota_bytes ?? QUOTA) });
+    }
+
+    if (action === "upload") {
+      const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
+      const mediaId = req.headers.get("x-audiochat-media-id") ?? "";
+      const kind = req.headers.get("x-audiochat-kind") ?? "";
+      const mime = (req.headers.get("x-audiochat-mime") ?? "").toLowerCase().split(";")[0].trim();
+      const sender = (req.headers.get("x-audiochat-sender") ?? "Usuario").slice(0, 80);
+      const duration = Number(req.headers.get("x-audiochat-duration-ms") ?? 0);
+      if (!/^[0-9a-f-]{36}$/i.test(topicId) || !/^[0-9a-f-]{36}$/i.test(mediaId) ||
+          !["photo", "video"].includes(kind) || !ALLOWED.has(mime) ||
+          (kind === "photo" && !mime.startsWith("image/")) ||
+          (kind === "video" && !mime.startsWith("video/"))) {
+        return json({ error: "Tipo de archivo o identificador no válido." }, 400);
+      }
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      if (!bytes.length || bytes.length > MAX_FILE) return json({
+        error: "El archivo supera el máximo de 45 MB o está vacío.", max_bytes: MAX_FILE,
+      }, 413);
+      const { data: config, error: configError } = await admin.from("media_config")
+        .select("*").eq("id", true).single();
+      if (configError) throw configError;
+      let used = await usedBytes();
+      if (config.uploads_paused || used + bytes.length > Number(config.quota_bytes)) {
+        // La subida actual tiene prioridad: retirar únicamente los elementos
+        // más antiguos que ya estén descargados y confirmados por ambos móviles.
+        const result = await cleanupOldest(Math.max(0, used + bytes.length - Number(config.quota_bytes)));
+        used = await usedBytes();
+        if (used + bytes.length > Number(config.quota_bytes)) {
+          await admin.from("media_config").update({ uploads_paused: true, updated_at: new Date().toISOString() }).eq("id", true);
+          await emitToRooms("uploads_paused", { used_bytes: used, quota_bytes: Number(config.quota_bytes) });
+          return json({ error: "Almacenamiento lleno o pendiente de confirmación en el otro móvil. El archivo queda en la cola local y se reintentará automáticamente.", cleanup: result }, 507);
+        }
+      }
+
+      // Reintento idempotente: si el servidor guardó el archivo pero la
+      // respuesta se perdió, no se duplica ni se vuelve a subir el elemento.
+      const { data: existingItem, error: existingItemError } = await admin.from("media_items")
+        .select("id,remote_deleted_at").eq("id", mediaId).eq("room_hash", roomHash).maybeSingle();
+      if (existingItemError) throw existingItemError;
+      if (existingItem) {
+        return json({ uploaded: true, already_uploaded: true, id: mediaId,
+          remote_deleted: existingItem.remote_deleted_at != null });
+      }
+
+      const path = `${roomHash}/${topicId}/${mediaId}.${extension(mime)}`;
+      const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, bytes, {
+        contentType: mime, upsert: true,
+      });
+      if (uploadError) throw uploadError;
+      const { error: insertError } = await admin.from("media_items").insert({
+        id: mediaId, room_hash: roomHash, topic_id: topicId,
+        sender_device_id: deviceId, sender_name: sender, kind,
+        object_path: path, mime_type: mime, size_bytes: bytes.length,
+        duration_ms: duration > 0 ? Math.min(Math.round(duration), 3600000) : null,
+      });
+      if (insertError) {
+        await admin.storage.from(BUCKET).remove([path]);
+        throw insertError;
+      }
+      await admin.from("media_download_acks").upsert({
+        item_id: mediaId, room_hash: roomHash, device_id: deviceId,
+      }, { onConflict: "item_id,device_id" });
+
+      used = await usedBytes();
+      const { data: freshConfig } = await admin.from("media_config").select("*").eq("id", true).single();
+      if (used >= Number(freshConfig.quota_bytes) * Number(freshConfig.warning_threshold) &&
+          !freshConfig.warning_sent_at) {
+        await emitToRooms("storage_warning", {
+          used_bytes: used, quota_bytes: Number(freshConfig.quota_bytes),
+          cleanup_at_percent: 90,
+        });
+        await admin.from("media_config").update({
+          warning_sent_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        }).eq("id", true);
+      } else if (used >= Number(freshConfig.quota_bytes) * Number(freshConfig.cleanup_threshold) &&
+          freshConfig.warning_sent_at &&
+          Date.now() - new Date(freshConfig.warning_sent_at).getTime() >= 3600000) {
+        await cleanupOldest();
+      }
+      const { data: signed, error: signError } = await admin.storage.from(BUCKET).createSignedUrl(path, 900);
+      if (signError) throw signError;
+      return json({ uploaded: true, id: mediaId, signed_url: signed.signedUrl, size_bytes: bytes.length });
+    }
+
+    if (action === "ack") {
+      const mediaId = req.headers.get("x-audiochat-media-id") ?? "";
+      if (!/^[0-9a-f-]{36}$/i.test(mediaId)) return json({ error: "Archivo no válido" }, 400);
+      const { data: item, error: itemError } = await admin.from("media_items")
+        .select("id").eq("id", mediaId).eq("room_hash", roomHash).maybeSingle();
+      if (itemError) throw itemError;
+      if (!item) return json({ error: "Archivo no encontrado" }, 404);
+      const { error } = await admin.from("media_download_acks").upsert({
+        item_id: mediaId, room_hash: roomHash, device_id: deviceId,
+      }, { onConflict: "item_id,device_id" });
+      if (error) throw error;
+      return json({ acknowledged: true });
+    }
+
+    if (action === "events") {
+      const { data, error } = await admin.from("media_events")
+        .select("id,event_type,details,created_at").eq("room_hash", roomHash)
+        .order("created_at", { ascending: false }).limit(20);
+      if (error) throw error;
+      return json({ events: data ?? [] });
+    }
+
+    return json({ error: "Acción no reconocida" }, 400);
+  } catch (error) {
+    console.error("media-api:", error);
+    return json({ error: error instanceof Error ? error.message : "Error interno" }, 500);
+  }
+});
