@@ -19,7 +19,7 @@ const ALLOWED = new Set([
 ]);
 const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-audiochat-room, x-audiochat-device-id, x-audiochat-action, x-audiochat-topic-id, x-audiochat-media-id, x-audiochat-kind, x-audiochat-mime, x-audiochat-sender, x-audiochat-duration-ms",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-audiochat-room, x-audiochat-device-id, x-audiochat-action, x-audiochat-topic-id, x-audiochat-media-id, x-audiochat-kind, x-audiochat-mime, x-audiochat-sender, x-audiochat-filename, x-audiochat-duration-ms",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -283,7 +283,7 @@ Deno.serve(async (req: Request) => {
       const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "Tema no válido" }, 400);
       const { data, error } = await admin.from("media_items")
-        .select("id,topic_id,sender_device_id,sender_name,kind,mime_type,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
+        .select("id,topic_id,sender_device_id,sender_name,kind,mime_type,file_name,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
         .eq("room_hash", roomHash).eq("topic_id", topicId)
         .order("created_at", { ascending: true });
       if (error) throw error;
@@ -312,6 +312,7 @@ Deno.serve(async (req: Request) => {
       const kind = req.headers.get("x-audiochat-kind") ?? "";
       const mime = (req.headers.get("x-audiochat-mime") ?? "").toLowerCase().split(";")[0].trim();
       const sender = (req.headers.get("x-audiochat-sender") ?? "Usuario").slice(0, 80);
+      const fileName = (req.headers.get("x-audiochat-filename") ?? `archivo.${extension(mime)}`).replace(/[\\/\\\\]/g, "_").slice(0, 180);
       const duration = Number(req.headers.get("x-audiochat-duration-ms") ?? 0);
       if (!/^[0-9a-f-]{36}$/i.test(topicId) || !/^[0-9a-f-]{36}$/i.test(mediaId) ||
           !["photo", "video", "document"].includes(kind) || !ALLOWED.has(mime) ||
@@ -358,7 +359,7 @@ Deno.serve(async (req: Request) => {
       const { error: insertError } = await admin.from("media_items").insert({
         id: mediaId, room_hash: roomHash, topic_id: topicId,
         sender_device_id: deviceId, sender_name: sender, kind,
-        object_path: path, mime_type: mime, size_bytes: bytes.length,
+        object_path: path, mime_type: mime, file_name: fileName, size_bytes: bytes.length,
         duration_ms: duration > 0 ? Math.min(Math.round(duration), 3600000) : null,
       });
       if (insertError) {
