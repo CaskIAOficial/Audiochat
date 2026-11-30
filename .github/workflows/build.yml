@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
@@ -30,6 +32,12 @@ jobs:
           flutter create --platforms=android --project-name audio_chat --org com.amigos .
           rm -rf test
 
+      # Configuración cliente de Firebase (no contiene la clave privada de servicio)
+      - name: Configurar Firebase Android
+        run: |
+          mkdir -p android/app
+          cp .github/firebase/google-services.json android/app/google-services.json
+
       # Añade permisos (micrófono, internet, notificaciones) y ajustes de Gradle
       - name: Ajustar Android
         run: python3 .github/patch_android.py
@@ -42,12 +50,20 @@ jobs:
 
       - run: flutter pub get
 
+      # Los artefactos de PR toman la versión publicada más reciente;
+      # los builds de main usan su número de release.
       - name: Compilar APK
-        run: >
-          flutter build apk --release
-          --dart-define=BUILD_NUMBER=${{ github.run_number }}
-          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
-          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            LATEST_TAG=$(curl -fsSL https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest | jq -r '.tag_name')
+            BUILD_NUMBER="${LATEST_TAG#v}"
+          else
+            BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          fi
+          flutter build apk --release \
+            --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
+            --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
+            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
       - name: Guardar APK como artefacto
         uses: actions/upload-artifact@v4
@@ -56,6 +72,7 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
 
       - name: Publicar en Releases (descarga directa desde el móvil)
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}

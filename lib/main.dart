@@ -8,6 +8,8 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:file_selector/file_selector.dart' show openFile, XTypeGroup;
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -90,10 +92,50 @@ final notifier = FlutterLocalNotificationsPlugin();
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
 bool storageDeleteBlocked = false; // falta el permiso de borrado en Supabase
+bool _firebaseReady = false;
+bool _appInForeground = true;
+StreamSubscription<String>? _fcmTokenSubscription;
 
 SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
 String get myName => prefs.getString('name') ?? '';
+
+@pragma('vm:entry-point')
+Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+}
+
+Future<void> _registerDeviceToken(String token) async {
+  if (!_firebaseReady || room.isEmpty || token.isEmpty) return;
+  try {
+    final result = await sb.functions.invoke(
+      'register-device',
+      body: {
+        'room': room,
+        'device_id': deviceId,
+        'token': token,
+        'platform': 'android',
+      },
+    );
+    if (result.status < 200 || result.status >= 300) {
+      debugPrint('Audiochat: registro push rechazado (${result.status})');
+    }
+  } catch (e) {
+    // El chat debe seguir funcionando aunque el servicio push no esté configurado.
+    debugPrint('Audiochat: no se pudo registrar el token push: $e');
+  }
+}
+
+Future<void> registerCurrentDeviceForPush() async {
+  if (!_firebaseReady || room.isEmpty) return;
+  try {
+    final token = await FirebaseMessaging.instance.getToken();
+    if (token != null) await _registerDeviceToken(token);
+  } catch (e) {
+    debugPrint('Audiochat: no se pudo obtener el token FCM: $e');
+  }
+}
+
 String get deviceId {
   var id = prefs.getString('device');
   if (id == null) {
@@ -1091,6 +1133,18 @@ Future<void> main() async {
   final u = Uri.parse(_supabaseUrl.trim());
   final cleanUrl = u.host.isEmpty ? _supabaseUrl.trim() : '${u.scheme}://${u.host}';
   await Supabase.initialize(url: cleanUrl, anonKey: _supabaseKey.trim());
+  try {
+    await Firebase.initializeApp();
+    FirebaseMessaging.onBackgroundMessage(audiochatFirebaseMessagingBackgroundHandler);
+    _firebaseReady = true;
+    _fcmTokenSubscription ??= FirebaseMessaging.instance.onTokenRefresh.listen(
+      (token) => unawaited(_registerDeviceToken(token)),
+      onError: (Object e) => debugPrint('Audiochat: error renovando token FCM: $e'),
+    );
+  } catch (e) {
+    // Firebase es complementario: no debe impedir abrir el chat si falta configuración.
+    debugPrint('Audiochat: Firebase no está disponible: $e');
+  }
   await loadOutbox(); // mensajes que quedaron sin enviar
   unawaited(flushOutbox());
   loadReceipts(); // avisos de visto/escuchado pendientes
@@ -1098,10 +1152,27 @@ Future<void> main() async {
   await notifier.initialize(const InitializationSettings(
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
-  await notifier
-      .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>()
-      ?.requestNotificationsPermission();
+  final androidNotifications = notifier.resolvePlatformSpecificImplementation<
+      AndroidFlutterLocalNotificationsPlugin>();
+  await androidNotifications?.requestNotificationsPermission();
+  await androidNotifications?.createNotificationChannel(
+    const AndroidNotificationChannel(
+      'mensajes',
+      'Mensajes',
+      description: 'Avisos de mensajes y audios nuevos',
+      importance: Importance.high,
+    ),
+  );
+  if (_firebaseReady) {
+    try {
+      await FirebaseMessaging.instance.requestPermission(
+        alert: true, badge: true, sound: true,
+      );
+    } catch (e) {
+      debugPrint('Audiochat: no se pudo solicitar permiso FCM: $e');
+    }
+    unawaited(registerCurrentDeviceForPush());
+  }
   runApp(const App());
 }
 
@@ -1130,6 +1201,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   // Al volver a la app se intenta enviar lo que quedó pendiente
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appInForeground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       flushOutbox();
       flushReceipts();
@@ -1189,6 +1261,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     await prefs.setString('room', code);
     await prefs.setString('name', name);
+    unawaited(registerCurrentDeviceForPush());
     widget.onDone();
   }
 
@@ -1565,7 +1638,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final data = sorted(raw);
     if (!firstLoad) {
       for (final m in data.where((m) => !seen.contains(m['id']))) {
-        if (m['sender_id'] != deviceId && m['topic_id'] != openTopicId) {
+        if ((!_firebaseReady || _appInForeground) && m['sender_id'] != deviceId && m['topic_id'] != openTopicId) {
           final t = topics.where((t) => t['id'] == m['topic_id']);
           final label = t.isEmpty ? '' : ' · ${t.first['emoji']} ${t.first['name']}';
           notify(
@@ -1590,7 +1663,7 @@ class _HomeScreenState extends State<HomeScreen> {
             m['sender_id'] != deviceId &&
             !_impSeen.contains(mid)) {
           _impSeen.add(mid);
-          if (m['topic_id'] != openTopicId) {
+          if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
             notify(
               '❗ MUY IMPORTANTE · ${m['sender_name']}',
               m['kind'] == 'audio' ? '🎤 Audio muy importante' : '${m['body'] ?? ''}',
@@ -2003,6 +2076,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       no: 'No',
     );
     if (!ok) return;
+    if (_firebaseReady && room.isNotEmpty) {
+      try {
+        await sb.functions.invoke('register-device', body: {
+          'room': room,
+          'device_id': deviceId,
+          'action': 'unregister',
+        });
+      } catch (e) {
+        debugPrint('Audiochat: no se pudo retirar el dispositivo de la sala: $e');
+      }
+    }
     await prefs.remove('room');
     await prefs.remove('name');
     if (!mounted) return;
