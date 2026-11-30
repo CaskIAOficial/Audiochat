@@ -33,19 +33,19 @@ Deno.serve(async (req) => {
     );
 
     if (action === "unregister") {
-      const { error } = await supabase.from("device_tokens")
+      const { error } = await supabase.from("push_tokens")
         .delete().eq("room", room.trim().toLowerCase()).eq("device_id", device_id);
       if (error) throw error;
       return Response.json({ unregistered: true }, { headers: corsHeaders });
     }
 
-    const { error } = await supabase.from("device_tokens").upsert({
+    const { error } = await supabase.from("push_tokens").upsert({
       room: room.trim().toLowerCase(),
       device_id,
-      fcm_token: token,
+      token,
       platform,
       updated_at: new Date().toISOString(),
-    }, { onConflict: "room,device_id" });
+    }, { onConflict: "device_id" });
 
     if (error) throw error;
     return Response.json({ registered: true }, { headers: corsHeaders });
