@@ -136,7 +136,7 @@ Deno.serve(async (req) => {
             message: {
               token: device.token,
               data: notificationData,
-              android: { priority: "HIGH", ttl: "60s" },
+              android: { priority: "HIGH" },
             },
           }),
         },
