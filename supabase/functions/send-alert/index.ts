@@ -101,7 +101,7 @@ Deno.serve(async (req) => {
           android: {
             priority: "HIGH",
             notification: {
-              channel_id: alertType === "buzz" ? "audiochat_buzzer_v2" : "audiochat_important_v2",
+              channel_id: alertType === "buzz" ? "audiochat_buzzer_v3" : "audiochat_important_v3",
               sound: alertType === "buzz" ? "audiochat_buzzer" : "audiochat_important",
             },
           },
