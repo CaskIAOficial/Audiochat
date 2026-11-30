@@ -51,11 +51,14 @@ jobs:
 
       - run: flutter pub get
 
-      # Cada compilación usa su número único de Actions, también en PR.
-      # Así los APK de prueba no heredan el número antiguo de la última Release.
+      # La siguiente versión siempre es la última Release publicada + 1.
+      # Los APK de PR y los de main comparten la misma numeración secuencial.
       - name: Compilar APK
         run: |
-          BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          LATEST_TAG=$(curl -fsSL https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest | jq -r '.tag_name')
+          LATEST_NUMBER="${LATEST_TAG#v}"
+          BUILD_NUMBER=$((LATEST_NUMBER + 1))
+          echo "Preparando Audiochat v$BUILD_NUMBER"
           flutter build apk --release \
             --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
