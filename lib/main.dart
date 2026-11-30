@@ -1591,21 +1591,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (prefs.getInt('imp_remind') ?? 0) < 6 * 3600000) return;
     prefs.setInt('imp_remind', now);
-    unawaited(notifier.show(
-      _stableNotificationId('${imp.first['id']}'),
-      '❗ Tema Importante',
-      text,
-      NotificationDetails(
-        android: AndroidNotificationDetails(
-          'mensajes',
-          'Mensajes',
-          channelDescription: 'Avisos de mensajes y audios nuevos',
-          importance: Importance.high,
-          priority: Priority.high,
-          groupKey: _notificationGroupKey('${imp.first['id']}'),
-          setAsGroupSummary: true,
-        ),
-      ),
+    unawaited(showSpecialAlert(
+      alertType: 'important',
+      alertId: 'important-reminder-$now',
+      topicId: '${imp.first['id']}',
+      title: '❗ MUY IMPORTANTE · Tema Importante',
+      body: text,
     ));
   }
 
