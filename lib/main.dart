@@ -3189,7 +3189,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// Resumen corto de un mensaje, para la cita de una respuesta.
   String quoteText(Map<String, dynamic> m) {
-    if (m['_media'] == true) return m['kind'] == 'photo' ? '📷 Foto' : '🎬 Vídeo';
+    if (m['_media'] == true) {
+      if (m['kind'] == 'photo') return '📷 Foto';
+      if (m['kind'] == 'video') return '🎬 Vídeo';
+      return '📄 ${m['file_name'] ?? 'Documento'}';
+    }
     return m['kind'] == 'audio'
         ? '🎙 Audio · ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)}'
         : '${m['body'] ?? ''}';
