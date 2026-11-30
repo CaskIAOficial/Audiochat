@@ -91,7 +91,9 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (topicError) throw topicError;
     const topicName = String(topic?.name ?? "Chat").trim() || "Chat";
-    const isImportant = message.important === true || topicName.toLowerCase() === "importante";
+    const isTopicImportant = topicName.toLowerCase() === "importante";
+    const isImportant = message.important === true || isTopicImportant;
+    const alertType = isTopicImportant ? "topic_important" : message.important === true ? "important" : "message";
     const notificationTitle = isImportant
       ? "❗ MUY IMPORTANTE · " + topicName
       : topicName;
@@ -118,7 +120,7 @@ Deno.serve(async (req) => {
       topic_name: topicName,
       message_id: message.id,
       alert_id: message.id,
-      alert_type: isImportant ? "important" : "message",
+      alert_type: alertType,
       kind: message.kind,
       notification_title: notificationTitle,
       notification_body: body,
@@ -148,8 +150,8 @@ Deno.serve(async (req) => {
               android: {
                 priority: "HIGH",
                 notification: {
-                  channel_id: isImportant ? "audiochat_important_v2" : "mensajes",
-                  sound: isImportant ? "audiochat_important" : "default",
+                  channel_id: isTopicImportant ? "audiochat_topic_important_v3" : message.important === true ? "audiochat_important_v3" : "mensajes",
+                  sound: isTopicImportant ? "audiochat_topic_important" : message.important === true ? "audiochat_important" : "default",
                 },
               },
             },
