@@ -2052,6 +2052,23 @@ class _HomeScreenState extends State<HomeScreen> {
           final result = await mediaService.list(room, deviceId, '${topic['id']}');
           mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
           mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
+          final events = ((result['events'] as List?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map));
+          final seenKey = 'media_events_seen_$room';
+          final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
+          for (final event in events) {
+            final eventId = '${event['id']}';
+            if (!seen.add(eventId)) continue;
+            if (event['event_type'] == 'storage_warning') {
+              toast('Aviso: el almacenamiento de fotos y vídeos se acerca al 90 %.');
+            } else if (event['event_type'] == 'cleanup_completed') {
+              toast('Limpieza multimedia realizada. Las copias del móvil siguen guardadas.');
+            } else if (event['event_type'] == 'uploads_paused') {
+              toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
+            }
+          }
+          await prefs.setStringList(seenKey, seen.toList().length > 200
+              ? seen.toList().sublist(seen.length - 200) : seen.toList());
           final items = ((result['items'] as List?) ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map));
           for (final item in items) {
