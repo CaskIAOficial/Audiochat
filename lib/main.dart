@@ -30,6 +30,9 @@ const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
+// Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
+final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
+String? _sharedPlayingMessageId;
 final ValueNotifier<int> mediaUsedBytes = ValueNotifier<int>(0);
 final ValueNotifier<int> mediaQuotaBytes = ValueNotifier<int>(1024 * 1024 * 1024);
 
@@ -4596,6 +4599,36 @@ class _BubbleState extends State<Bubble> {
     dur = Duration(milliseconds: (widget.m['duration_ms'] as int?) ?? 0);
     localTick.addListener(_tick);
     requestsNotifier.addListener(_tick);
+    if (isAudio) _bindSharedPlayer();
+  }
+
+  void _bindSharedPlayer() {
+    final p = _sharedChatAudioPlayer;
+    player = p;
+    subs.addAll([
+      p.onPlayerStateChanged.listen((state) {
+        if (!mounted) return;
+        if (_sharedPlayingMessageId == id) {
+          setState(() => playing = state == PlayerState.playing);
+        } else if (playing) {
+          setState(() => playing = false);
+        }
+      }),
+      p.onPositionChanged.listen((value) {
+        if (mounted && _sharedPlayingMessageId == id) setState(() => pos = value);
+      }),
+      p.onDurationChanged.listen((value) {
+        if (mounted && _sharedPlayingMessageId == id && value > Duration.zero) {
+          setState(() => dur = value);
+        }
+      }),
+      p.onPlayerComplete.listen((_) {
+        if (mounted && _sharedPlayingMessageId == id) {
+          setState(() { pos = dur; playing = false; });
+        }
+      }),
+    ]);
+    if (_sharedPlayingMessageId == id) playing = p.state == PlayerState.playing;
   }
 
   @override
@@ -4605,7 +4638,7 @@ class _BubbleState extends State<Bubble> {
     for (final s in subs) {
       s.cancel();
     }
-    player?.dispose();
+    // El reproductor es compartido y debe seguir vivo al salir del tema.
     super.dispose();
   }
 
@@ -4620,37 +4653,20 @@ class _BubbleState extends State<Bubble> {
     if (!mine && !isHeard(id)) addReceipts([id], 'heard_at');
     markHeard([id]);
     setState(() {});
-    if (player == null) {
-      final p = AudioPlayer();
-      player = p;
-      subs.addAll([
-        p.onPlayerStateChanged.listen((s) {
-          if (mounted) setState(() => playing = s == PlayerState.playing);
-        }),
-        p.onPositionChanged.listen((v) {
-          if (mounted) setState(() => pos = v);
-        }),
-        p.onDurationChanged.listen((d) {
-          if (mounted && d > Duration.zero) setState(() => dur = d);
-        }),
-        p.onPlayerComplete.listen((_) {
-          // Mantiene el indicador al 100 % cuando termina el audio.
-          if (mounted) setState(() => pos = dur);
-        }),
-      ]);
-    }
-    final p = player!;
-    if (playing) {
+    final p = _sharedChatAudioPlayer;
+    player = p;
+    if (playing && _sharedPlayingMessageId == id) {
       await p.pause();
-    } else if (p.state == PlayerState.paused) {
+    } else if (_sharedPlayingMessageId == id && p.state == PlayerState.paused) {
       await p.resume();
     } else {
-      // Reinicia el estado/fuente anterior: evita reutilizar una sesión antigua.
+      // Cambia la pista global sin destruir el reproductor al salir de la pantalla.
       await p.stop();
+      _sharedPlayingMessageId = id;
+      if (mounted) setState(() { playing = false; pos = Duration.zero; });
       try {
         await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
       } catch (error) {
-        // Si la copia local todavía no se puede abrir, intenta la copia del servidor.
         if (!hasLocal || url == null) rethrow;
         await p.stop();
         await p.play(UrlSource(url));
