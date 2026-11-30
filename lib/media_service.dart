@@ -73,7 +73,7 @@ class MediaService {
   Future<File> localFile(String id, String mime) async =>
       File('${(await _mediaDirectory()).path}/$id.${_extension(mime)}');
 
-  /// Cuenta únicamente fotos y vídeos que existen físicamente en este móvil.
+  /// Cuenta fotos, vídeos y documentos que existen físicamente en este móvil.
   /// Ignora archivos parciales de descarga y no consulta ni modifica la nube.
   Future<Map<String, int>> localStorageStats() async {
     final dir = await _mediaDirectory();
@@ -107,6 +107,7 @@ class MediaService {
     String? kind,
     String? mime,
     String? sender,
+    String? fileName,
     int? durationMs,
     List<int>? bytes,
   }) async {
@@ -122,6 +123,7 @@ class MediaService {
       if (kind != null) request.headers.set('x-audiochat-kind', kind);
       if (mime != null) request.headers.set('x-audiochat-mime', mime);
       if (sender != null) request.headers.set('x-audiochat-sender', sender);
+      if (fileName != null) request.headers.set('x-audiochat-filename', fileName);
       if (durationMs != null) request.headers.set('x-audiochat-duration-ms', '$durationMs');
       request.headers.contentType = bytes == null
           ? ContentType.json
@@ -168,6 +170,7 @@ class MediaService {
     required String kind,
     required String mime,
     required File file,
+    String? fileName,
   }) async {
     final length = await file.length();
     if (length <= 0 || length > maxFileBytes) {
@@ -180,6 +183,7 @@ class MediaService {
       queue.add({
         'room': room, 'deviceId': deviceId, 'topicId': topicId,
         'mediaId': mediaId, 'sender': sender, 'kind': kind, 'mime': mime,
+        'fileName': fileName ?? file.uri.pathSegments.last,
         'localPath': local.path, 'queuedAt': DateTime.now().millisecondsSinceEpoch,
       });
       queue.sort((a, b) => (a['queuedAt'] as int).compareTo(b['queuedAt'] as int));
@@ -209,7 +213,8 @@ class MediaService {
             action: 'upload', room: item['room'] as String,
             deviceId: item['deviceId'] as String, topicId: item['topicId'] as String,
             mediaId: item['mediaId'] as String, sender: item['sender'] as String,
-            kind: item['kind'] as String, mime: item['mime'] as String, bytes: bytes,
+            kind: item['kind'] as String, mime: item['mime'] as String,
+            fileName: item['fileName'] as String?, bytes: bytes,
           );
           queue.removeAt(0);
           await _writeUploadQueue(queue);
