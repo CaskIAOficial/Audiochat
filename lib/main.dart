@@ -4440,6 +4440,17 @@ class _MediaBubbleState extends State<MediaBubble> {
         if (mounted) snack(context, 'Este archivo ya no está en la nube y no hay copia local en este móvil.');
         return;
       }
+      if (widget.message['kind'] == 'document') {
+        if (exists) {
+          final result = await OpenFilex.open(file.path);
+          if (result.type != ResultType.done && mounted) {
+            snack(context, 'No hay una aplicación compatible para abrir este documento');
+          }
+        } else if (url != null && url.isNotEmpty) {
+          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        }
+        return;
+      }
       if (widget.message['kind'] == 'photo') {
         if (!mounted) return;
         await showDialog<void>(
@@ -4520,6 +4531,7 @@ class _MediaBubbleState extends State<MediaBubble> {
     final m = widget.message;
     final mine = m['sender_id'] == deviceId;
     final photo = m['kind'] == 'photo';
+    final document = m['kind'] == 'document';
     final url = m['signed_url'] as String?;
     final fileFuture = _file();
     final time = DateTime.parse(m['created_at'] as String).toLocal();
@@ -4543,7 +4555,29 @@ class _MediaBubbleState extends State<MediaBubble> {
                 child: Text('${m['sender_name'] ?? 'Amigo'}',
                   style: const TextStyle(fontSize: 11, color: kAccent, fontWeight: FontWeight.bold)),
               ),
-              ClipRRect(
+              if (document)
+                SizedBox(
+                  width: 240,
+                  child: Row(children: [
+                    const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: Icon(Icons.insert_drive_file, size: 38, color: kAccent),
+                    ),
+                    Expanded(child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('Documento ${((m['mime_type'] as String?) ?? '').split('/').last.toUpperCase()}',
+                          maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Text(fmtBytes((m['size_bytes'] as num?)?.toInt() ?? 0),
+                          style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                        const Text('Toca para abrir', style: TextStyle(fontSize: 11, color: Colors.white70)),
+                      ],
+                    )),
+                  ]),
+                )
+              else ClipRRect(
                 borderRadius: BorderRadius.circular(9),
                 child: SizedBox(
                   width: 220, height: 170,
@@ -4570,9 +4604,9 @@ class _MediaBubbleState extends State<MediaBubble> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 5, 4, 1),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(photo ? Icons.image : Icons.videocam, size: 13, color: Colors.white60),
+                  Icon(document ? Icons.insert_drive_file : photo ? Icons.image : Icons.videocam, size: 13, color: Colors.white60),
                   const SizedBox(width: 4),
-                  Text(photo ? 'Foto' : 'Vídeo',
+                  Text(document ? 'Documento' : photo ? 'Foto' : 'Vídeo',
                     style: const TextStyle(fontSize: 11, color: Colors.white70)),
                   const SizedBox(width: 8),
                   Text('${p2(time.hour)}:${p2(time.minute)}',
