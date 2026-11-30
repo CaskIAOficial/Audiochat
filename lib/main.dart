@@ -1206,7 +1206,7 @@ Future<void> checkUpdate(BuildContext context) async {
     final latest =
         int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (latest <= _buildNumber) {
-      snack(context, 'Ya tienes la última versión (v$_buildNumber)');
+      snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
       return;
     }
     final assets = (j['assets'] as List).cast<Map<String, dynamic>>();
