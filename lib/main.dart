@@ -18,6 +18,8 @@ import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
+import 'media_service.dart';
 
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const _supabaseKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -27,6 +29,7 @@ const _releasesApi =
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
+final mediaService = MediaService.instance;
 
 // Colores de la app (morado oscuro)
 const kSeed = Color(0xFF7B3FE4);
@@ -2771,6 +2774,10 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   List<Map<String, dynamic>> msgs = []; // de más antiguo a más nuevo
+  List<Map<String, dynamic>> mediaMsgs = [];
+  Timer? _mediaTimer;
+  bool _mediaLoading = false;
+  bool _mediaBusy = false;
   final textC = TextEditingController();
   final rec = AudioRecorder();
   final selected = <String>{}; // ids de mensajes seleccionados para borrar
@@ -2792,9 +2799,12 @@ class _ChatScreenState extends State<ChatScreen> {
   String get topicId => widget.topic['id'] as String;
 
   /// Resumen corto de un mensaje, para la cita de una respuesta.
-  String quoteText(Map<String, dynamic> m) => m['kind'] == 'audio'
-      ? '🎙 Audio · ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)}'
-      : '${m['body'] ?? ''}';
+  String quoteText(Map<String, dynamic> m) {
+    if (m['_media'] == true) return m['kind'] == 'photo' ? '📷 Foto' : '🎬 Vídeo';
+    return m['kind'] == 'audio'
+        ? '🎙 Audio · ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)}'
+        : '${m['body'] ?? ''}';
+  }
 
   /// Salta al mensaje original de una respuesta y lo resalta.
   Future<void> _goToMessage(String id) async {
@@ -2834,6 +2844,8 @@ class _ChatScreenState extends State<ChatScreen> {
     prefs.remove('notification_count_$topicId');
     unawaited(notifier.cancel(_stableNotificationId(topicId)));
     outboxTick.addListener(_onOutbox);
+    unawaited(_refreshMedia());
+    _mediaTimer = Timer.periodic(const Duration(seconds: 20), (_) => _refreshMedia());
     sub = sb
         .from('messages')
         .stream(primaryKey: ['id'])
@@ -2861,6 +2873,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     openTopicId = null;
+    _mediaTimer?.cancel();
     outboxTick.removeListener(_onOutbox);
     sub?.cancel();
     timer?.cancel();
@@ -2869,6 +2882,103 @@ class _ChatScreenState extends State<ChatScreen> {
     rec.dispose();
     textC.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshMedia() async {
+    if (_mediaLoading || room.isEmpty) return;
+    _mediaLoading = true;
+    try {
+      final result = await mediaService.list(room, deviceId, topicId);
+      final rows = ((result['items'] as List?) ?? const [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      var downloaded = false;
+      for (final item in rows) {
+        try {
+          if (await mediaService.downloadAndAcknowledge(
+            item: item, room: room, deviceId: deviceId,
+          )) downloaded = true;
+        } catch (e) {
+          debugPrint('Audiochat multimedia: descarga pendiente: $e');
+        }
+      }
+      final events = ((result['events'] as List?) ?? const [])
+          .map((e) => Map<String, dynamic>.from(e as Map));
+      final seenKey = 'media_events_seen_$room';
+      final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
+      for (final event in events) {
+        final id = '${event['id']}';
+        if (seen.contains(id)) continue;
+        seen.add(id);
+        switch (event['event_type']) {
+          case 'storage_warning':
+            toast('Aviso: el almacenamiento multimedia se acerca al 90 %. Se limpiará automáticamente cuando corresponda.');
+            break;
+          case 'cleanup_completed':
+            toast('Limpieza multimedia: se han eliminado copias antiguas de la nube. Las copias del móvil se conservan.');
+            break;
+          case 'uploads_paused':
+            toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
+            break;
+        }
+      }
+      if (seen.length > 200) {
+        final recent = seen.toList().sublist(seen.length - 200);
+        await prefs.setStringList(seenKey, recent);
+      } else {
+        await prefs.setStringList(seenKey, seen.toList());
+      }
+      if (mounted) setState(() => mediaMsgs = rows);
+      if (downloaded && mounted) setState(() {});
+    } catch (e) {
+      debugPrint('Audiochat multimedia: no se pudo actualizar: $e');
+    } finally {
+      _mediaLoading = false;
+    }
+  }
+
+  Future<void> _pickAndSendMedia(String kind) async {
+    if (_mediaBusy) return;
+    final photo = kind == 'photo';
+    final selectedFile = await openFile(acceptedTypeGroups: [
+      XTypeGroup(
+        label: photo ? 'Imágenes' : 'Vídeos',
+        extensions: photo
+            ? ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
+            : ['mp4', 'mov', 'webm'],
+        mimeTypes: [photo ? 'image/*' : 'video/*'],
+      ),
+    ]);
+    if (selectedFile == null) return;
+    final ext = selectedFile.name.split('.').last.toLowerCase();
+    const mimeTypes = {
+      'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
+      'webp': 'image/webp', 'heic': 'image/heic', 'heif': 'image/heif',
+      'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm',
+    };
+    final mime = mimeTypes[ext];
+    if (mime == null || (photo != mime.startsWith('image/'))) {
+      snack(context, 'Formato de archivo no compatible');
+      return;
+    }
+    final file = File(selectedFile.path);
+    if (await file.length() > MediaService.maxFileBytes) {
+      snack(context, 'El archivo supera el máximo de 45 MB');
+      return;
+    }
+    setState(() => _mediaBusy = true);
+    try {
+      await mediaService.upload(
+        room: room, deviceId: deviceId, topicId: topicId,
+        mediaId: newUuid(), sender: myName, kind: kind, mime: mime, file: file,
+      );
+      await _refreshMedia();
+      if (mounted) snack(context, photo ? 'Foto enviada' : 'Vídeo enviado');
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo enviar el archivo: $e');
+    } finally {
+      if (mounted) setState(() => _mediaBusy = false);
+    }
   }
 
   void _startRecordingClock() {
@@ -3548,6 +3658,18 @@ class _ChatScreenState extends State<ChatScreen> {
                   )
                 : Row(
                 children: [
+                  PopupMenuButton<String>(
+                    enabled: !_mediaBusy,
+                    tooltip: 'Adjuntar foto o vídeo',
+                    icon: _mediaBusy
+                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.attach_file),
+                    onSelected: _pickAndSendMedia,
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'photo', child: ListTile(leading: Icon(Icons.image), title: Text('Enviar foto'))),
+                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Enviar vídeo')),
+                    ],
+                  ),
                   Expanded(
                     child: TextField(
                       controller: textC,
@@ -3588,7 +3710,13 @@ class _ChatScreenState extends State<ChatScreen> {
     final view = msgs.sublist(start);
     // Al final, lo que aún no ha llegado al servidor (con reloj si está pendiente)
     final extra = outboxMessages(topicId, msgs.map((m) => m['id'] as String).toSet());
-    final all = [...view, ...extra];
+    final mediaRows = mediaMsgs.map((m) => {
+      ...m,
+      'sender_id': m['sender_device_id'],
+      '_media': true,
+    }).toList();
+    final all = [...view, ...extra, ...mediaRows]
+      ..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
     final unheardList = msgs
         .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
         .toList();
@@ -3700,6 +3828,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                 : msgs.cast<Map<String, dynamic>?>().firstWhere(
                                     (x) => x!['id'] == rid,
                                     orElse: () => null);
+                            if (m['_media'] == true) {
+                              return MediaBubble(
+                                key: ValueKey('media_$id'),
+                                message: m,
+                                selecting: selected.isNotEmpty,
+                                selected: selected.contains(id),
+                                onToggle: () => _toggleSelect(id),
+                                onReply: () => setState(() => replyTo = m),
+                              );
+                            }
                             return Bubble(
                               key: _keys.putIfAbsent(id, () => GlobalKey()),
                               m: m,
@@ -3769,6 +3907,191 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ],
         ),
+        ),
+      ),
+    );
+  }
+}
+
+// ───────────────────────── Mensaje multimedia ─────────────────────────
+
+class MediaBubble extends StatefulWidget {
+  final Map<String, dynamic> message;
+  final bool selecting;
+  final bool selected;
+  final VoidCallback onToggle;
+  final VoidCallback onReply;
+  const MediaBubble({
+    super.key, required this.message, required this.selecting,
+    required this.selected, required this.onToggle, required this.onReply,
+  });
+
+  @override
+  State<MediaBubble> createState() => _MediaBubbleState();
+}
+
+class _MediaBubbleState extends State<MediaBubble> {
+  bool _opening = false;
+
+  Future<File> _file() => mediaService.localFile(
+    widget.message['id'] as String, widget.message['mime_type'] as String,
+  );
+
+  Future<void> _open() async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      final file = await _file();
+      final exists = await file.exists();
+      final url = widget.message['signed_url'] as String?;
+      if (!exists && (url == null || url.isEmpty)) {
+        if (mounted) snack(context, 'Este archivo ya no está en la nube y no hay copia local en este móvil.');
+        return;
+      }
+      if (widget.message['kind'] == 'photo') {
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          barrierColor: Colors.black,
+          builder: (c) => Dialog.fullscreen(
+            backgroundColor: Colors.black,
+            child: Stack(children: [
+              Center(child: InteractiveViewer(
+                minScale: 0.5, maxScale: 5,
+                child: exists
+                    ? Image.file(file, fit: BoxFit.contain)
+                    : Image.network(url!, fit: BoxFit.contain),
+              )),
+              Positioned(
+                top: 24, right: 12,
+                child: IconButton(
+                  onPressed: () => Navigator.pop(c),
+                  icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                ),
+              ),
+            ]),
+          ),
+        );
+      } else {
+        final controller = exists
+            ? VideoPlayerController.file(file)
+            : VideoPlayerController.networkUrl(Uri.parse(url!));
+        try {
+          await controller.initialize();
+          if (!mounted) return;
+          await showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (c) => StatefulBuilder(builder: (c, refresh) => Dialog(
+              backgroundColor: Colors.black,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                AspectRatio(
+                  aspectRatio: controller.value.aspectRatio > 0
+                      ? controller.value.aspectRatio : 16 / 9,
+                  child: VideoPlayer(controller),
+                ),
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  IconButton(
+                    color: Colors.white,
+                    icon: Icon(controller.value.isPlaying ? Icons.pause : Icons.play_arrow),
+                    onPressed: () {
+                      if (controller.value.isPlaying) {
+                        controller.pause();
+                      } else {
+                        controller.play();
+                      }
+                      refresh(() {});
+                    },
+                  ),
+                  IconButton(
+                    color: Colors.white,
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(c),
+                  ),
+                ]),
+              ]),
+            )),
+          );
+        } finally {
+          await controller.dispose();
+        }
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo abrir el archivo: $e');
+    } finally {
+      _opening = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.message;
+    final mine = m['sender_id'] == deviceId;
+    final photo = m['kind'] == 'photo';
+    final url = m['signed_url'] as String?;
+    final fileFuture = _file();
+    final time = DateTime.parse(m['created_at'] as String).toLocal();
+    return GestureDetector(
+      onLongPress: widget.onToggle,
+      onTap: widget.selecting ? widget.onToggle : _open,
+      child: Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          margin: EdgeInsets.fromLTRB(4, 4, 4, 4),
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: widget.selected ? kAccent.withValues(alpha: 0.3)
+                : bubbleColor(m['topic_id'] as String, mine),
+            borderRadius: BorderRadius.circular(14),
+            border: widget.selected ? Border.all(color: kAccent, width: 2) : null,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!mine) Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 5),
+                child: Text('${m['sender_name'] ?? 'Amigo'}',
+                  style: const TextStyle(fontSize: 11, color: kAccent, fontWeight: FontWeight.bold)),
+              ),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(9),
+                child: SizedBox(
+                  width: 220, height: 170,
+                  child: photo
+                      ? FutureBuilder<File>(
+                          future: fileFuture,
+                          builder: (context, snap) {
+                            if (snap.hasData && snap.data!.existsSync()) {
+                              return Image.file(snap.data!, fit: BoxFit.cover);
+                            }
+                            if (url != null && url.isNotEmpty) {
+                              return Image.network(url, fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.image_not_supported, size: 42)));
+                            }
+                            return const Center(child: Icon(Icons.image_not_supported, size: 42));
+                          },
+                        )
+                      : Container(
+                          color: Colors.black87,
+                          child: const Center(child: Icon(Icons.play_circle_fill, size: 62, color: Colors.white)),
+                        ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 5, 4, 1),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(photo ? Icons.image : Icons.videocam, size: 13, color: Colors.white60),
+                  const SizedBox(width: 4),
+                  Text(photo ? 'Foto' : 'Vídeo',
+                    style: const TextStyle(fontSize: 11, color: Colors.white70)),
+                  const SizedBox(width: 8),
+                  Text('${p2(time.hour)}:${p2(time.minute)}',
+                    style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                ]),
+              ),
+            ],
+          ),
         ),
       ),
     );
