@@ -1638,13 +1638,16 @@ class _HomeScreenState extends State<HomeScreen> {
     final data = sorted(raw);
     if (!firstLoad) {
       for (final m in data.where((m) => !seen.contains(m['id']))) {
-        if ((!_firebaseReady || _appInForeground) && m['sender_id'] != deviceId && m['topic_id'] != openTopicId) {
+        if ((!_firebaseReady || _appInForeground) &&
+            m['sender_id'] != deviceId &&
+            m['topic_id'] != openTopicId &&
+            m['important'] != true) {
           final t = topics.where((t) => t['id'] == m['topic_id']);
-          final label = t.isEmpty ? '' : ' · ${t.first['emoji']} ${t.first['name']}';
-          notify(
-            '${m['sender_name']}$label',
-            m['kind'] == 'audio' ? '🎤 Audio nuevo' : '${m['body'] ?? ''}',
-          );
+          final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
+          final preview = m['kind'] == 'audio'
+              ? '🎤 Ha enviado un mensaje de voz'
+              : '${m['body'] ?? 'Mensaje nuevo'}';
+          notify(chatName, '${m['sender_name']}: $preview');
         }
       }
     } else if (!prefs.containsKey('heard')) {
@@ -1664,10 +1667,12 @@ class _HomeScreenState extends State<HomeScreen> {
             !_impSeen.contains(mid)) {
           _impSeen.add(mid);
           if ((!_firebaseReady || _appInForeground) && m['topic_id'] != openTopicId) {
-            notify(
-              '❗ MUY IMPORTANTE · ${m['sender_name']}',
-              m['kind'] == 'audio' ? '🎤 Audio muy importante' : '${m['body'] ?? ''}',
-            );
+            final t = topics.where((t) => t['id'] == m['topic_id']);
+            final chatName = t.isEmpty ? 'Chat' : '${t.first['name']}';
+            final preview = m['kind'] == 'audio'
+                ? '🎤 Ha enviado un mensaje de voz'
+                : '${m['body'] ?? 'Mensaje nuevo'}';
+            notify('❗ $chatName', '${m['sender_name']}: $preview');
           }
         }
       }
