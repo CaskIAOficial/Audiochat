@@ -50,12 +50,18 @@ jobs:
 
       - run: flutter pub get
 
-      # Los artefactos de PR no son releases oficiales; se les asigna 0
-      # para que el comprobador pueda detectar la última versión publicada.
+      # Los artefactos de PR toman la versión publicada más reciente;
+      # los builds de main usan su número de release.
       - name: Compilar APK
         run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            LATEST_TAG=$(curl -fsSL https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest | jq -r '.tag_name')
+            BUILD_NUMBER="${LATEST_TAG#v}"
+          else
+            BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          fi
           flutter build apk --release \
-            --dart-define=BUILD_NUMBER=${{ github.event_name == 'pull_request' && '0' || github.run_number }} \
+            --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
