@@ -222,15 +222,19 @@ Deno.serve(async (req: Request) => {
       if (itemsError) throw itemsError;
 
       const paths = (items ?? []).map((item) => item.object_path);
-      if (paths.length > 0) {
-        const { error: removeError } = await admin.storage.from(BUCKET).remove(paths);
+      const ids = (items ?? []).map((item) => item.id);
+      const now = new Date().toISOString();
+      // Procesar en lotes para no superar los límites de Storage/PostgREST
+      // cuando la sala acumule cientos o miles de fotos pequeñas.
+      for (let offset = 0; offset < paths.length; offset += 100) {
+        const batchPaths = paths.slice(offset, offset + 100);
+        const batchIds = ids.slice(offset, offset + 100);
+        const { error: removeError } = await admin.storage.from(BUCKET).remove(batchPaths);
         if (removeError) throw removeError;
-        const now = new Date().toISOString();
-        const ids = (items ?? []).map((item) => item.id);
         const { error: updateError } = await admin.from("media_items")
           .update({ remote_deleted_at: now })
           .eq("room_hash", roomHash)
-          .in("id", ids);
+          .in("id", batchIds);
         if (updateError) throw updateError;
       }
 
