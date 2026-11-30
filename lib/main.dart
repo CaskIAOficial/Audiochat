@@ -2196,92 +2196,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Widget _storageBar() {
-    final online = messages
-        .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
-        .toList();
-    final used = online.fold<int>(0, (a, m) => a + audioBytes(m));
-    final frac = (used / _storageLimit).clamp(0.0, 1.0).toDouble();
-    String when;
-    if (online.isEmpty) {
-      when = 'No hay audios en el servidor';
-    } else {
-      final oldest = online.map(createdMs).reduce(min);
-      final freeAt =
-          DateTime.fromMillisecondsSinceEpoch(oldest).add(Duration(days: retention));
-      final days = (freeAt.difference(DateTime.now()).inHours / 24).ceil();
-      when = days <= 0
-          ? 'Se liberará espacio hoy'
-          : 'Se liberará espacio en $days día${days == 1 ? '' : 's'}';
-    }
-    final left = max(0, _storageLimit - used);
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: Colors.white12)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Almacenamiento en línea: ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
-              style: const TextStyle(fontSize: 12.5),
-            ),
-            const SizedBox(height: 6),
-            LinearProgressIndicator(
-              value: frac,
-              minHeight: 8,
-              borderRadius: BorderRadius.circular(4),
-              color: frac > 0.85 ? Colors.redAccent : null,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '$when · los audios se borran del servidor a los $retention días',
-              style: const TextStyle(fontSize: 11.5, color: Colors.white60),
-            ),
-            if (storageDeleteBlocked)
-              const Text(
-                '⚠️ Falta el permiso de borrado en Supabase (ejecuta el SQL de actualización)',
-                style: TextStyle(fontSize: 11.5, color: Colors.orangeAccent),
-              ),
-            const SizedBox(height: 8),
-            ValueListenableBuilder<int>(
-              valueListenable: mediaUsedBytes,
-              builder: (context, mediaUsed, _) {
-                final quota = mediaQuotaBytes.value;
-                final ratio = (mediaUsed / max(1, quota)).clamp(0.0, 1.0).toDouble();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Fotos y vídeos en nube: ${fmtBytes(mediaUsed)} de ${fmtBytes(quota)}',
-                      style: const TextStyle(fontSize: 12.5),
-                    ),
-                    const SizedBox(height: 5),
-                    LinearProgressIndicator(
-                      value: ratio,
-                      minHeight: 7,
-                      borderRadius: BorderRadius.circular(4),
-                      color: ratio >= 0.9 ? Colors.redAccent : null,
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Limpieza automática al 90 % · solo se borran copias de la nube; las del móvil se conservan.',
-                      style: TextStyle(fontSize: 11, color: Colors.white60),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   bool get _ready => (topicsLoaded && !firstLoad) || timedOut;
 
   @override
@@ -2390,7 +2304,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               },
             ),
-      bottomNavigationBar: _storageBar(),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _newTopic,
         icon: const Icon(Icons.add),
@@ -2404,7 +2317,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class SettingsScreen extends StatefulWidget {
   final VoidCallback onRefresh;
-  const SettingsScreen({super.key, required this.onRefresh});
+  final List<Map<String, dynamic>> messages;
+  final int retention;
+  const SettingsScreen({
+    super.key,
+    required this.onRefresh,
+    required this.messages,
+    required this.retention,
+  });
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -2436,6 +2356,116 @@ class _SettingsScreenState extends State<SettingsScreen> {
         localBytes = b;
       });
     }
+  }
+
+  Widget _storageSection() {
+    final online = widget.messages
+        .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
+        .toList();
+    final used = online.fold<int>(0, (a, m) => a + audioBytes(m));
+    final mainRatio = (used / _storageLimit).clamp(0.0, 1.0).toDouble();
+    final left = max(0, _storageLimit - used);
+    String when;
+    if (online.isEmpty) {
+      when = 'No hay audios en el servidor';
+    } else {
+      final oldest = online.map(createdMs).reduce(min);
+      final freeAt = DateTime.fromMillisecondsSinceEpoch(oldest)
+          .add(Duration(days: widget.retention));
+      final days = (freeAt.difference(DateTime.now()).inHours / 24).ceil();
+      when = days <= 0
+          ? 'Se liberará espacio hoy'
+          : 'Se liberará espacio en $days día${days == 1 ? '' : 's'}';
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: kBarDark.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.storage_outlined, color: kAccent),
+              SizedBox(width: 9),
+              Text('Almacenamiento', style: TextStyle(
+                fontSize: 16, fontWeight: FontWeight.bold,
+              )),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text('Supabase principal',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          Text(
+            'Audios y datos del chat: ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
+            style: const TextStyle(fontSize: 12, color: Colors.white70),
+          ),
+          const SizedBox(height: 7),
+          LinearProgressIndicator(
+            value: mainRatio,
+            minHeight: 8,
+            borderRadius: BorderRadius.circular(5),
+            color: mainRatio > 0.85 ? Colors.redAccent : kAccent,
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '$when · los audios se borran del servidor a los ${widget.retention} días',
+            style: const TextStyle(fontSize: 11, color: Colors.white54),
+          ),
+          if (storageDeleteBlocked)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Falta el permiso de borrado en Supabase (ejecuta el SQL de actualización).',
+                style: TextStyle(fontSize: 11, color: Colors.orangeAccent),
+              ),
+            ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Divider(height: 1, color: Colors.white12),
+          ),
+          const Text('Fotos y vídeos · proyecto multimedia',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          ValueListenableBuilder<int>(
+            valueListenable: mediaUsedBytes,
+            builder: (context, mediaUsed, _) {
+              final quota = mediaQuotaBytes.value;
+              final ratio = (mediaUsed / max(1, quota))
+                  .clamp(0.0, 1.0).toDouble();
+              final free = max(0, quota - mediaUsed);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${fmtBytes(mediaUsed)} de ${fmtBytes(quota)} · quedan ${fmtBytes(free)}',
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                  const SizedBox(height: 7),
+                  LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 8,
+                    borderRadius: BorderRadius.circular(5),
+                    color: ratio >= 0.9 ? Colors.redAccent : kAccent,
+                  ),
+                  const SizedBox(height: 5),
+                  const Text(
+                    'Limpieza automática al 90 % · solo se eliminan copias de la nube; las del móvil se conservan.',
+                    style: TextStyle(fontSize: 11, color: Colors.white54),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _export() async {
@@ -2652,6 +2682,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Text(busyText),
             ),
           ],
+          _storageSection(),
           ListTile(
             leading: const Icon(Icons.phone_android),
             title: const Text('Guardado en este móvil'),
