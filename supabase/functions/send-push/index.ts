@@ -138,8 +138,20 @@ Deno.serve(async (req) => {
           body: JSON.stringify({
             message: {
               token: device.token,
+              // Notification payload: Android la muestra por sí mismo cuando
+              // la app está cerrada o en segundo plano. Data conserva el deep-link.
+              notification: {
+                title: notificationTitle,
+                body,
+              },
               data: notificationData,
-              android: { priority: "HIGH" },
+              android: {
+                priority: "HIGH",
+                notification: {
+                  channel_id: isImportant ? "audiochat_important_v1" : "mensajes",
+                  sound: isImportant ? "audiochat_important" : "default",
+                },
+              },
             },
           }),
         },
