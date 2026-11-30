@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Cliente independiente para multimedia. No usa ni modifica la conexión
 /// Supabase principal de Audiochat (Famiter).
@@ -16,6 +17,23 @@ class MediaService {
   Directory? _directory;
   final Set<String> _downloadsInFlight = {};
   final Set<String> _acknowledged = {};
+  bool _uploading = false;
+  static const _queueKey = 'audiochat_media_upload_queue_v1';
+
+  Future<List<Map<String, dynamic>>> _readUploadQueue() async {
+    final p = await SharedPreferences.getInstance();
+    final raw = p.getString(_queueKey);
+    if (raw == null || raw.isEmpty) return [];
+    try { return (jsonDecode(raw) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(); }
+    catch (_) { return []; }
+  }
+
+  Future<void> _writeUploadQueue(List<Map<String, dynamic>> queue) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_queueKey, jsonEncode(queue));
+  }
+
+  Future<int> pendingUploadCount() async => (await _readUploadQueue()).length;
 
   Future<Directory> _mediaDirectory() async {
     if (_directory != null) return _directory!;
@@ -97,7 +115,9 @@ class MediaService {
   Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
       _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
 
-  Future<void> upload({
+  /// Encola primero en almacenamiento local persistente. Si falla la red o no
+  /// hay espacio remoto, el archivo queda pendiente y se reintenta más tarde.
+  Future<bool> upload({
     required String room,
     required String deviceId,
     required String topicId,
@@ -111,26 +131,57 @@ class MediaService {
     if (length <= 0 || length > maxFileBytes) {
       throw const HttpException('El archivo debe ocupar entre 1 byte y 45 MB.');
     }
-    // Guardar primero una copia permanente. La limpieza de nube nunca toca esta ruta.
     final local = await localFile(mediaId, mime);
     if (!await local.exists()) await file.copy(local.path);
-    try {
-      final bytes = await file.readAsBytes();
-      await _request(
-        action: 'upload',
-        room: room,
-        deviceId: deviceId,
-        topicId: topicId,
-        mediaId: mediaId,
-        kind: kind,
-        mime: mime,
-        sender: sender,
-        bytes: bytes,
-      );
-    } catch (_) {
-      // La copia local se conserva; no se elimina automáticamente.
-      rethrow;
+    final queue = await _readUploadQueue();
+    if (!queue.any((e) => e['mediaId'] == mediaId)) {
+      queue.add({
+        'room': room, 'deviceId': deviceId, 'topicId': topicId,
+        'mediaId': mediaId, 'sender': sender, 'kind': kind, 'mime': mime,
+        'localPath': local.path, 'queuedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      queue.sort((a, b) => (a['queuedAt'] as int).compareTo(b['queuedAt'] as int));
+      await _writeUploadQueue(queue);
     }
+    await flushPendingUploads();
+    final remaining = await _readUploadQueue();
+    return !remaining.any((e) => e['mediaId'] == mediaId);
+  }
+
+  /// Sube de uno en uno y en orden FIFO. Un fallo detiene la cola para no
+  /// saltarse el archivo prioritario; el original local nunca se elimina.
+  Future<int> flushPendingUploads() async {
+    if (_uploading) return 0;
+    _uploading = true;
+    var sent = 0;
+    try {
+      while (true) {
+        final queue = await _readUploadQueue();
+        if (queue.isEmpty) break;
+        final item = queue.first;
+        try {
+          final file = File(item['localPath'] as String);
+          if (!await file.exists() || await file.length() == 0) break;
+          final bytes = await file.readAsBytes();
+          await _request(
+            action: 'upload', room: item['room'] as String,
+            deviceId: item['deviceId'] as String, topicId: item['topicId'] as String,
+            mediaId: item['mediaId'] as String, sender: item['sender'] as String,
+            kind: item['kind'] as String, mime: item['mime'] as String, bytes: bytes,
+          );
+          queue.removeAt(0);
+          await _writeUploadQueue(queue);
+          sent++;
+        } catch (e) {
+          // Sin conexión, cuota llena o error remoto: mantener este archivo
+          // y todos los siguientes en cola. Se reintentará en el próximo ciclo.
+          break;
+        }
+      }
+    } finally {
+      _uploading = false;
+    }
+    return sent;
   }
 
   Future<bool> downloadAndAcknowledge({
