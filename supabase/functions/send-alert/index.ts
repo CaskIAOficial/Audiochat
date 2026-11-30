@@ -83,7 +83,7 @@ Deno.serve(async (req) => {
     const title = alertType === "buzz" ? "‼️ ZUMBADOR · " + topicName : "❗ MUY IMPORTANTE · " + topicName;
     const notificationBody = alertType === "buzz"
       ? senderName + " te está llamando. Entra en este tema ahora."
-      : String(body.message_preview ?? "Te ha enviado un mensaje marcado como muy importante.").slice(0, 180);
+      : (senderName + ": " + String(body.message_preview ?? "Te ha enviado un mensaje marcado como muy importante.")).slice(0, 180);
     let sent = 0;
     for (const device of recipients) {
       const response = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
