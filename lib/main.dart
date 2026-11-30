@@ -2341,6 +2341,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   int localCount = 0;
   int localBytes = 0;
+  int localMediaCount = 0;
+  int localMediaBytes = 0;
   bool busy = false;
   String busyText = '';
 
@@ -2359,10 +2361,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         b += f.lengthSync();
       }
     }
+    final mediaStats = await mediaService.localStorageStats();
     if (mounted) {
       setState(() {
         localCount = n;
         localBytes = b;
+        localMediaCount = mediaStats['count'] ?? 0;
+        localMediaBytes = mediaStats['bytes'] ?? 0;
       });
     }
   }
@@ -2850,7 +2855,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.phone_android),
             title: const Text('Guardado en este móvil'),
-            subtitle: Text('$localCount audios · ${fmtBytes(localBytes)}'),
+            subtitle: Text(
+              '$localCount audios · ${fmtBytes(localBytes)}\\n'
+              '$localMediaCount fotos y vídeos · ${fmtBytes(localMediaBytes)}',
+            ),
           ),
           ListTile(
             leading: const Icon(Icons.file_upload_outlined),
