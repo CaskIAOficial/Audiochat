@@ -1367,11 +1367,16 @@ Future<void> main() async {
     FirebaseMessaging.onMessage.listen((message) {
       final data = message.data;
       final alertType = data['alert_type'];
-      if (alertType == 'buzz' || alertType == 'important' || alertType == 'topic_important') {
+      final topicId = data['topic_id']?.toString() ?? '';
+      // Con la app en primer plano, silencia únicamente el tema que el usuario
+      // está leyendo. Los avisos de otros temas siguen llegando normalmente.
+      if (topicId.isNotEmpty &&
+          topicId != openTopicId &&
+          (alertType == 'buzz' || alertType == 'important' || alertType == 'topic_important')) {
         unawaited(showSpecialAlert(
           alertType: alertType!,
-          alertId: data['alert_id'] ?? '${data['topic_id']}_$alertType',
-          topicId: data['topic_id'] ?? '',
+          alertId: data['alert_id'] ?? '${topicId}_$alertType',
+          topicId: topicId,
           title: data['notification_title'] ??
               (alertType == 'buzz' ? '‼️ ZUMBADOR' : '❗ MUY IMPORTANTE'),
           body: data['notification_body'] ??
