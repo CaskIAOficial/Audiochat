@@ -90,6 +90,7 @@ BoxDecoration chatBgDecoration(String topicId) {
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
+String? _pendingNotificationTopicId;
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
 bool storageDeleteBlocked = false; // falta el permiso de borrado en Supabase
 bool _firebaseReady = false;
@@ -1269,9 +1270,24 @@ Future<void> main() async {
   unawaited(flushOutbox());
   loadReceipts(); // avisos de visto/escuchado pendientes
   unawaited(flushReceipts());
-  await notifier.initialize(const InitializationSettings(
-    android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-  ));
+  await notifier.initialize(
+    const InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+    ),
+    onDidReceiveNotificationResponse: (response) {
+      final topicId = response.payload?.trim();
+      if (topicId != null && topicId.isNotEmpty) {
+        _pendingNotificationTopicId = topicId;
+      }
+    },
+  );
+  // Recupera también el toque de una notificación local que abrió la app en frío.
+  final localLaunch = await notifier.getNotificationAppLaunchDetails();
+  final localPayload = localLaunch?.notificationResponse?.payload?.trim();
+  if (localLaunch?.didNotificationLaunchApp == true &&
+      localPayload != null && localPayload.isNotEmpty) {
+    _pendingNotificationTopicId = localPayload;
+  }
   final androidNotifications = notifier.resolvePlatformSpecificImplementation<
       AndroidFlutterLocalNotificationsPlugin>();
   await androidNotifications?.requestNotificationsPermission();
@@ -1304,6 +1320,18 @@ Future<void> main() async {
     ),
   );
   if (_firebaseReady) {
+    FirebaseMessaging.onMessageOpenedApp.listen((message) {
+      final topicId = message.data['topic_id']?.toString().trim();
+      if (topicId != null && topicId.isNotEmpty) {
+        _pendingNotificationTopicId = topicId;
+      }
+    });
+    // Recupera el toque FCM si Android inició la aplicación desde cero.
+    final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
+    final initialTopicId = initialMessage?.data['topic_id']?.toString().trim();
+    if (initialTopicId != null && initialTopicId.isNotEmpty) {
+      _pendingNotificationTopicId = initialTopicId;
+    }
     FirebaseMessaging.onMessage.listen((message) {
       final data = message.data;
       final alertType = data['alert_type'];
@@ -1534,6 +1562,7 @@ class _HomeScreenState extends State<HomeScreen> {
           topics = sorted(d);
           topicsLoaded = true;
         });
+        _openPendingNotificationTopic();
         _ensureImportant();
       }
     });
@@ -1559,6 +1588,32 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     cleanTimer = Timer.periodic(const Duration(hours: 3), (_) => _maybeCleanup());
     remindTimer = Timer.periodic(const Duration(minutes: 30), (_) => _remindImportant());
+  }
+
+  // Abre el tema exacto al que pertenecía la notificación pulsada.
+  void _openPendingNotificationTopic() {
+    final targetId = _pendingNotificationTopicId;
+    if (!mounted || !topicsLoaded || targetId == null || targetId.isEmpty) return;
+    final matches = topics.where((t) => '${t['id']}' == targetId);
+    if (matches.isEmpty) {
+      // El tema puede llegar en una actualización posterior; conserva el destino.
+      return;
+    }
+    _pendingNotificationTopicId = null;
+    final topic = Map<String, dynamic>.from(matches.first);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        _pendingNotificationTopicId ??= targetId;
+        return;
+      }
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => ChatScreen(topic: topic)),
+      ).then((result) {
+        if (!mounted) return;
+        if (result is String) _forgetTopic(result);
+        setState(() {});
+      });
+    });
   }
 
   // ── Tema Importante ──
