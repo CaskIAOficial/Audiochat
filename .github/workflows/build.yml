@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
@@ -62,6 +64,7 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
 
       - name: Publicar en Releases (descarga directa desde el móvil)
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
