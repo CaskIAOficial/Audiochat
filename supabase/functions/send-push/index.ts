@@ -112,6 +112,14 @@ Deno.serve(async (req) => {
       ? "🎤 Ha enviado un mensaje de voz"
       : String(message.body ?? "Mensaje nuevo").trim().slice(0, 150);
     const body = (message.sender_name + ": " + preview).slice(0, 180);
+    const notificationData = {
+      room: message.room,
+      topic_id: message.topic_id,
+      message_id: message.id,
+      kind: message.kind,
+      notification_title: notificationTitle,
+      notification_body: body,
+    };
     let sent = 0;
     const invalidTokens: string[] = [];
 
@@ -127,17 +135,8 @@ Deno.serve(async (req) => {
           body: JSON.stringify({
             message: {
               token: device.token,
-              notification: {
-                title: notificationTitle,
-                body,
-              },
-              data: {
-                room: message.room,
-                topic_id: message.topic_id,
-                message_id: message.id,
-                kind: message.kind,
-              },
-              android: { priority: "HIGH", notification: { channel_id: "mensajes" } },
+              data: notificationData,
+              android: { priority: "HIGH" },
             },
           }),
         },
