@@ -651,6 +651,269 @@ Future<void> notify(String title, String body) {
   );
 }
 
+// ───────────────────────── Bandeja de salida (enviar sin internet) ─────────────────────────
+
+/// Mensajes guardados en el móvil que aún no se han enviado. Se guardan en
+/// SharedPreferences ('outbox') y se envían solos en cuanto hay internet.
+List<Map<String, dynamic>> _outbox = [];
+final outboxTick = ValueNotifier<int>(0); // avisa cuando cambia la bandeja
+final _recentSent = <Map<String, dynamic>>[]; // recién enviados (evita parpadeos)
+bool _flushing = false;
+Timer? _outboxTimer;
+final _offlineToasted = <String>{};
+final messengerKey = GlobalKey<ScaffoldMessengerState>();
+
+void toast(String s) => messengerKey.currentState
+  ?..hideCurrentSnackBar()
+  ..showSnackBar(SnackBar(content: Text(s)));
+
+/// UUID v4 aleatorio generado en el móvil.
+String newUuid() {
+  final r = Random.secure();
+  final b = List<int>.generate(16, (_) => r.nextInt(256));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  final s = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  return '${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-'
+      '${s.substring(16, 20)}-${s.substring(20)}';
+}
+
+Future<void> loadOutbox() async {
+  try {
+    final raw = prefs.getString('outbox');
+    if (raw != null) {
+      _outbox = (jsonDecode(raw) as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+    }
+  } catch (_) {
+    _outbox = [];
+  }
+  outboxTick.value++;
+  _ensureOutboxTimer();
+}
+
+Future<void> _saveOutbox() async {
+  await prefs.setString('outbox', jsonEncode(_outbox));
+  outboxTick.value++;
+}
+
+void _ensureOutboxTimer() {
+  if (_outbox.isEmpty) {
+    _outboxTimer?.cancel();
+    _outboxTimer = null;
+    return;
+  }
+  _outboxTimer ??= Timer.periodic(const Duration(seconds: 15), (_) => flushOutbox());
+}
+
+List<Map<String, dynamic>> outboxItems(String topicId) =>
+    _outbox.where((o) => o['topicId'] == topicId).toList();
+
+/// Un elemento de la bandeja con forma de mensaje, para dibujarlo en el chat.
+Map<String, dynamic> _outboxAsMessage(Map<String, dynamic> o, {required bool pending}) => {
+      'id': o['clientId'],
+      'room': o['room'],
+      'topic_id': o['topicId'],
+      'sender_id': deviceId,
+      'sender_name': o['senderName'],
+      'kind': o['kind'],
+      'body': o['body'],
+      'audio_url': o['audioUrl'],
+      'duration_ms': o['durationMs'],
+      'size_bytes': o['sizeBytes'],
+      'created_at': DateTime.fromMillisecondsSinceEpoch(o['createdAtMs'] as int, isUtc: true)
+          .toIso8601String(),
+      '_pending': pending,
+    };
+
+/// Mensajes de este tema que todavía no han llegado por el stream:
+/// los recién enviados y los pendientes (estos con reloj).
+List<Map<String, dynamic>> outboxMessages(String topicId, Set<String> inStream) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  _recentSent.removeWhere((o) => now - (o['sentAtMs'] as int) > 15000);
+  return [
+    for (final o in _recentSent)
+      if (o['topicId'] == topicId && !inStream.contains(o['clientId']))
+        _outboxAsMessage(o, pending: false),
+    for (final o in _outbox)
+      if (o['topicId'] == topicId && !inStream.contains(o['clientId']))
+        _outboxAsMessage(o, pending: true),
+  ];
+}
+
+Map<String, dynamic> _newOutboxItem(String topicId, String kind) => {
+      'clientId': newUuid(),
+      'room': room,
+      'senderName': myName,
+      'topicId': topicId,
+      'kind': kind,
+      'body': null,
+      'durationMs': null,
+      'sizeBytes': 0,
+      'localPath': null,
+      'audioUrl': null,
+      'createdAtMs': DateTime.now().millisecondsSinceEpoch,
+      'attempts': 0,
+    };
+
+Future<void> enqueueText(String topicId, String text) async {
+  final it = _newOutboxItem(topicId, 'text')
+    ..['body'] = text
+    ..['sizeBytes'] = utf8.encode(text).length;
+  _outbox.add(it);
+  await _saveOutbox();
+  _ensureOutboxTimer();
+  unawaited(flushOutbox());
+}
+
+/// Guarda el audio grabado en una carpeta permanente del móvil (la misma donde
+/// viven los audios descargados) y lo pone en la cola de envío.
+Future<void> enqueueAudio(String topicId, File recorded, int durationMs) async {
+  final it = _newOutboxItem(topicId, 'audio');
+  final id = it['clientId'] as String;
+  final dst = await localFile(id);
+  await recorded.copy(dst.path);
+  try {
+    await recorded.delete();
+  } catch (_) {}
+  localIds.add(id);
+  localTick.value++;
+  it['localPath'] = dst.path;
+  it['durationMs'] = durationMs;
+  it['sizeBytes'] = await dst.length();
+  _outbox.add(it);
+  await _saveOutbox();
+  _ensureOutboxTimer();
+  unawaited(flushOutbox());
+}
+
+/// Descarta un pendiente (y su audio, también el de Storage si ya se había subido).
+Future<void> discardOutbox(String clientId) async {
+  final i = _outbox.indexWhere((o) => o['clientId'] == clientId);
+  if (i < 0) return;
+  final it = _outbox.removeAt(i);
+  await _dropFiles(it);
+  await _saveOutbox();
+  _ensureOutboxTimer();
+}
+
+Future<void> _dropFiles(Map<String, dynamic> it) async {
+  if (it['kind'] != 'audio') return;
+  try {
+    final f = File(it['localPath'] as String);
+    if (await f.exists()) await f.delete();
+  } catch (_) {}
+  localIds.remove(it['clientId']);
+  localTick.value++;
+  final url = it['audioUrl'] as String?;
+  if (url != null) {
+    try {
+      await sb.storage.from('audios').remove([url.split('/audios/').last]);
+    } catch (_) {}
+  }
+}
+
+/// Envía la bandeja, de uno en uno y en orden. Si falla por la red, para y
+/// lo vuelve a intentar más tarde (sin tirar el mensaje).
+Future<void> flushOutbox() async {
+  if (_flushing || _outbox.isEmpty) return;
+  _flushing = true;
+  try {
+    while (_outbox.isNotEmpty) {
+      final it = _outbox.first;
+      final r = await _sendItem(it);
+      if (r == 0) {
+        // Enviado
+        _outbox.remove(it);
+        _recentSent.add({...it, 'sentAtMs': DateTime.now().millisecondsSinceEpoch});
+        _offlineToasted.remove(it['clientId']);
+        await _saveOutbox();
+      } else if (r == 2) {
+        // Imposible de enviar: se descarta para no atascar la cola
+        _outbox.remove(it);
+        await _dropFiles(it);
+        await _saveOutbox();
+      } else {
+        // Sin conexión o error temporal: se reintenta más tarde
+        it['attempts'] = ((it['attempts'] as num?)?.toInt() ?? 0) + 1;
+        await _saveOutbox();
+        if (_offlineToasted.add(it['clientId'] as String)) {
+          toast('Sin conexión: se enviará cuando haya internet');
+        }
+        break;
+      }
+    }
+  } finally {
+    _flushing = false;
+    _ensureOutboxTimer();
+  }
+}
+
+/// 0 = enviado, 1 = reintentar más tarde, 2 = imposible (descartar).
+Future<int> _sendItem(Map<String, dynamic> it) async {
+  try {
+    if (it['kind'] == 'audio' && it['audioUrl'] == null) {
+      final f = File(it['localPath'] as String);
+      if (!await f.exists()) {
+        toast('Se descartó un audio pendiente porque su archivo ya no existe');
+        return 2;
+      }
+      final name = '${it['topicId']}/${it['clientId']}_$deviceId.m4a';
+      try {
+        await sb.storage
+            .from('audios')
+            .upload(name, f, fileOptions: const FileOptions(contentType: 'audio/mp4'))
+            .timeout(const Duration(seconds: 60));
+      } on StorageException catch (e) {
+        // 409 = ya se subió en un intento anterior (mismo nombre): vale
+        final dup = e.statusCode == '409' || e.message.toLowerCase().contains('already exists');
+        if (!dup) rethrow;
+      }
+      it['audioUrl'] = sb.storage.from('audios').getPublicUrl(name);
+      await _saveOutbox(); // así, si falla el insert, solo se repite el insert
+    }
+    await _insertOutbox(it).timeout(const Duration(seconds: 15));
+    return 0;
+  } on PostgrestException catch (e) {
+    if (e.code == '23505') return 0; // clave duplicada: ya estaba enviado
+    if (e.code == '23503') {
+      toast('Se descartó un mensaje pendiente: ese tema ya no existe');
+      return 2;
+    }
+    return 1;
+  } catch (_) {
+    return 1;
+  }
+}
+
+/// Inserta con el id generado en el móvil: reintentar nunca duplica.
+/// No se envía created_at: lo pone el servidor.
+Future<void> _insertOutbox(Map<String, dynamic> it) async {
+  final row = {
+    'id': it['clientId'],
+    'room': it['room'],
+    'topic_id': it['topicId'],
+    'sender_id': deviceId,
+    'sender_name': it['senderName'],
+    'kind': it['kind'],
+    'body': it['body'],
+    'audio_url': it['audioUrl'],
+    'duration_ms': it['durationMs'],
+    'size_bytes': it['sizeBytes'],
+  };
+  try {
+    await sb.from('messages').insert(row);
+  } on PostgrestException catch (e) {
+    // Si aún no se ha añadido la columna size_bytes en Supabase, se envía sin ella
+    if (e.message.contains('size_bytes')) {
+      await sb.from('messages').insert(Map.of(row)..remove('size_bytes'));
+    } else {
+      rethrow;
+    }
+  }
+}
+
 // ───────────────────────── Actualizar la app ─────────────────────────
 
 /// Busca una versión nueva en GitHub Releases y ofrece descargarla.
@@ -766,6 +1029,8 @@ Future<void> main() async {
   final u = Uri.parse(_supabaseUrl.trim());
   final cleanUrl = u.host.isEmpty ? _supabaseUrl.trim() : '${u.scheme}://${u.host}';
   await Supabase.initialize(url: cleanUrl, anonKey: _supabaseKey.trim());
+  await loadOutbox(); // mensajes que quedaron sin enviar
+  unawaited(flushOutbox());
   await notifier.initialize(const InitializationSettings(
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
@@ -782,9 +1047,27 @@ class App extends StatefulWidget {
   State<App> createState() => _AppState();
 }
 
-class _AppState extends State<App> {
+class _AppState extends State<App> with WidgetsBindingObserver {
   bool get logged => room.isNotEmpty && myName.isNotEmpty;
   void refresh() => setState(() {});
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Al volver a la app se intenta enviar lo que quedó pendiente
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) flushOutbox();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -792,6 +1075,7 @@ class _AppState extends State<App> {
       valueListenable: uiTick,
       builder: (context, _, __) => MaterialApp(
         title: 'Audios',
+        scaffoldMessengerKey: messengerKey,
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(
@@ -1859,15 +2143,19 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription? sub;
   Timer? timer;
   bool recording = false;
-  bool sending = false;
   int secs = 0;
 
   String get topicId => widget.topic['id'] as String;
+
+  void _onOutbox() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
     openTopicId = topicId;
+    outboxTick.addListener(_onOutbox);
     sub = sb
         .from('messages')
         .stream(primaryKey: ['id'])
@@ -1885,6 +2173,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     openTopicId = null;
+    outboxTick.removeListener(_onOutbox);
     sub?.cancel();
     timer?.cancel();
     _scroll.dispose();
@@ -1923,37 +2212,18 @@ class _ChatScreenState extends State<ChatScreen> {
     final duration = secs;
     setState(() => recording = false);
     if (path == null) return;
+    final file = File(path);
     if (!send || duration < 1) {
       try {
-        await File(path).delete();
+        await file.delete();
       } catch (_) {}
       return;
     }
-    setState(() => sending = true);
+    // Se guarda en el móvil y se envía solo en cuanto haya internet
     try {
-      final file = File(path);
-      final name = '$topicId/${DateTime.now().microsecondsSinceEpoch}_$deviceId.m4a';
-      await sb.storage.from('audios').upload(
-            name,
-            file,
-            fileOptions: const FileOptions(contentType: 'audio/mp4'),
-          );
-      final url = sb.storage.from('audios').getPublicUrl(name);
-      final row = await _insertRow({
-        'kind': 'audio',
-        'audio_url': url,
-        'duration_ms': duration * 1000,
-        'size_bytes': await file.length(),
-      });
-      // Tu propio audio también queda guardado en tu móvil
-      await saveLocalCopy(row['id'] as String, file);
+      await enqueueAudio(topicId, file, duration * 1000);
     } catch (e) {
-      if (mounted) snack(context, 'No se pudo enviar el audio: $e');
-    } finally {
-      if (mounted) setState(() => sending = false);
-      try {
-        await File(path).delete();
-      } catch (_) {}
+      if (mounted) snack(context, 'No se pudo guardar el audio: $e');
     }
   }
 
@@ -1963,33 +2233,44 @@ class _ChatScreenState extends State<ChatScreen> {
     textC.clear();
     setState(() {});
     try {
-      await _insertRow({'kind': 'text', 'body': text});
+      await enqueueText(topicId, text);
     } catch (e) {
-      if (mounted) snack(context, 'No se pudo enviar: $e');
+      textC.text = text; // no se pierde lo escrito
+      if (mounted) snack(context, 'No se pudo guardar el mensaje: $e');
     }
   }
 
-  Future<Map<String, dynamic>> _insertRow(Map<String, dynamic> data) async {
-    Future<Map<String, dynamic>> go(Map<String, dynamic> d) => sb
-        .from('messages')
-        .insert({
-          'room': room,
-          'topic_id': topicId,
-          'sender_id': deviceId,
-          'sender_name': myName,
-          ...d,
-        })
-        .select()
-        .single();
-    try {
-      return await go(data);
-    } on PostgrestException catch (e) {
-      // Si aún no se ha añadido la columna size_bytes en Supabase, se envía sin ella
-      if (data.containsKey('size_bytes') && e.message.contains('size_bytes')) {
-        return await go(Map.of(data)..remove('size_bytes'));
-      }
-      rethrow;
-    }
+  /// Opciones de un mensaje pendiente (pulsación larga).
+  void _pendingMenu(String clientId) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kBarDark,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.refresh),
+              title: const Text('Reintentar ahora'),
+              onTap: () {
+                Navigator.pop(c);
+                toast('Reintentando…');
+                flushOutbox();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: const Text('Descartar este mensaje'),
+              subtitle: const Text('No se enviará'),
+              onTap: () {
+                Navigator.pop(c);
+                discardOutbox(clientId);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _toggleSelect(String id) =>
@@ -2388,7 +2669,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   const SizedBox(width: 6),
                   textC.text.trim().isEmpty
                       ? IconButton.filled(
-                          onPressed: sending ? null : _startRec,
+                          onPressed: _startRec,
                           icon: const Icon(Icons.mic),
                         )
                       : IconButton.filled(
@@ -2406,6 +2687,9 @@ class _ChatScreenState extends State<ChatScreen> {
     // Para no cargar miles de mensajes de golpe se muestran los últimos 300
     final start = (_startOverride ?? max(0, msgs.length - 300)).clamp(0, msgs.length).toInt();
     final view = msgs.sublist(start);
+    // Al final, lo que aún no ha llegado al servidor (con reloj si está pendiente)
+    final extra = outboxMessages(topicId, msgs.map((m) => m['id'] as String).toSet());
+    final all = [...view, ...extra];
     final unheardList = msgs
         .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
         .toList();
@@ -2481,7 +2765,7 @@ class _ChatScreenState extends State<ChatScreen> {
           child: Column(
           children: [
             Expanded(
-              child: msgs.isEmpty
+              child: all.isEmpty
                   ? const Center(child: Text('Manda el primer audio 🎤'))
                   : Stack(
                       children: [
@@ -2491,9 +2775,9 @@ class _ChatScreenState extends State<ChatScreen> {
                           controller: _scroll,
                           padding: EdgeInsets.fromLTRB(
                               8, unheardCount > 0 ? 52 : 12, 8, 12),
-                          itemCount: view.length + (start > 0 ? 1 : 0),
+                          itemCount: all.length + (start > 0 ? 1 : 0),
                           itemBuilder: (c, i) {
-                            if (i == view.length) {
+                            if (i == all.length) {
                               return Center(
                                 child: TextButton(
                                   onPressed: () => setState(() => _startOverride = 0),
@@ -2501,14 +2785,24 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ),
                               );
                             }
-                            final m = view[view.length - 1 - i];
+                            final m = all[all.length - 1 - i];
                             final id = m['id'] as String;
+                            final isPend = m['_pending'] == true;
                             return Bubble(
                               key: ValueKey(id),
                               m: m,
-                              selecting: selected.isNotEmpty,
-                              selected: selected.contains(id),
-                              onToggle: () => _toggleSelect(id),
+                              pending: isPend,
+                              selecting: !isPend && selected.isNotEmpty,
+                              selected: !isPend && selected.contains(id),
+                              // Pendiente: tocar = reintentar, mantener = opciones
+                              onToggle:
+                                  isPend ? () => _pendingMenu(id) : () => _toggleSelect(id),
+                              onTap: isPend
+                                  ? () {
+                                      toast('Reintentando…');
+                                      flushOutbox();
+                                    }
+                                  : null,
                               onRequest: () => _askAudios(id),
                             );
                           },
@@ -2540,7 +2834,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       ],
                     ),
             ),
-            if (sending) const LinearProgressIndicator(),
+            if (outboxItems(topicId).isNotEmpty) const LinearProgressIndicator(),
             Container(color: kBarDark, child: _inputBar()),
           ],
         ),
@@ -2558,6 +2852,8 @@ class Bubble extends StatefulWidget {
   final bool selected; // este mensaje está seleccionado
   final VoidCallback onToggle;
   final VoidCallback onRequest; // pedir este audio caducado al otro móvil
+  final bool pending; // aún no enviado (se muestra un reloj)
+  final VoidCallback? onTap; // toque normal (solo se usa en los pendientes)
   const Bubble({
     super.key,
     required this.m,
@@ -2565,6 +2861,8 @@ class Bubble extends StatefulWidget {
     required this.selected,
     required this.onToggle,
     required this.onRequest,
+    this.pending = false,
+    this.onTap,
   });
   @override
   State<Bubble> createState() => _BubbleState();
@@ -2682,7 +2980,7 @@ class _BubbleState extends State<Bubble> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: widget.onToggle,
-      onTap: widget.selecting ? widget.onToggle : null,
+      onTap: widget.selecting ? widget.onToggle : widget.onTap,
       child: Container(
         color: widget.selected
             ? kAccent.withValues(alpha: 0.28)
@@ -2836,11 +3134,20 @@ class _BubbleState extends State<Bubble> {
                       child: Text('${m['body'] ?? ''}',
                           style: const TextStyle(fontSize: 16)),
                     ),
-                  Text(
-                    isAudio
-                        ? '${fmt(dur.inSeconds)} · $sizeLabel · $time'
-                        : '$sizeLabel · $time',
-                    style: const TextStyle(fontSize: 11, color: Colors.white60),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        isAudio
+                            ? '${fmt(dur.inSeconds)} · $sizeLabel · $time'
+                            : '$sizeLabel · $time',
+                        style: const TextStyle(fontSize: 11, color: Colors.white60),
+                      ),
+                      if (widget.pending) ...[
+                        const SizedBox(width: 4),
+                        const Icon(Icons.schedule, size: 13, color: Colors.white60),
+                      ],
+                    ],
                   ),
                 ],
               ),
