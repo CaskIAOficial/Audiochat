@@ -104,6 +104,9 @@ String get myName => prefs.getString('name') ?? '';
 Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+  // Android muestra por sí mismo los mensajes FCM con notification.
+  // Evita duplicarlos creando otra notificación desde el isolate background.
+  if (message.notification != null) return;
   final data = message.data;
   final topicId = data['topic_id'] ?? '';
   final title = data['notification_title'] ?? 'Chat';
@@ -1303,13 +1306,16 @@ Future<void> main() async {
   if (_firebaseReady) {
     FirebaseMessaging.onMessage.listen((message) {
       final data = message.data;
-      if (data['alert_type'] == 'buzz') {
+      final alertType = data['alert_type'];
+      if (alertType == 'buzz' || alertType == 'important') {
         unawaited(showSpecialAlert(
-          alertType: 'buzz',
-          alertId: data['alert_id'] ?? '${data['topic_id']}_buzz',
+          alertType: alertType!,
+          alertId: data['alert_id'] ?? '${data['topic_id']}_$alertType',
           topicId: data['topic_id'] ?? '',
-          title: data['notification_title'] ?? '‼️ ZUMBADOR',
-          body: data['notification_body'] ?? 'Te están llamando a este tema',
+          title: data['notification_title'] ??
+              (alertType == 'buzz' ? '‼️ ZUMBADOR' : '❗ MUY IMPORTANTE'),
+          body: data['notification_body'] ??
+              (alertType == 'buzz' ? 'Te están llamando a este tema' : 'Mensaje muy importante'),
         ));
       }
     });
