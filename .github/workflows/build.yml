@@ -30,6 +30,12 @@ jobs:
           flutter create --platforms=android --project-name audio_chat --org com.amigos .
           rm -rf test
 
+      # Configuración cliente de Firebase (no contiene la clave privada de servicio)
+      - name: Configurar Firebase Android
+        run: |
+          mkdir -p android/app
+          cp .github/firebase/google-services.json android/app/google-services.json
+
       # Añade permisos (micrófono, internet, notificaciones) y ajustes de Gradle
       - name: Ajustar Android
         run: python3 .github/patch_android.py
