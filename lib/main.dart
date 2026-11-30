@@ -30,6 +30,8 @@ const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
+final ValueNotifier<int> mediaUsedBytes = ValueNotifier<int>(0);
+final ValueNotifier<int> mediaQuotaBytes = ValueNotifier<int>(1024 * 1024 * 1024);
 
 // Colores de la app (morado oscuro)
 const kSeed = Color(0xFF7B3FE4);
@@ -2193,6 +2195,35 @@ class _HomeScreenState extends State<HomeScreen> {
                 '⚠️ Falta el permiso de borrado en Supabase (ejecuta el SQL de actualización)',
                 style: TextStyle(fontSize: 11.5, color: Colors.orangeAccent),
               ),
+            const SizedBox(height: 8),
+            ValueListenableBuilder<int>(
+              valueListenable: mediaUsedBytes,
+              builder: (context, mediaUsed, _) {
+                final quota = mediaQuotaBytes.value;
+                final ratio = (mediaUsed / max(1, quota)).clamp(0.0, 1.0).toDouble();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Fotos y vídeos en nube: ${fmtBytes(mediaUsed)} de ${fmtBytes(quota)}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 5),
+                    LinearProgressIndicator(
+                      value: ratio,
+                      minHeight: 7,
+                      borderRadius: BorderRadius.circular(4),
+                      color: ratio >= 0.9 ? Colors.redAccent : null,
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Limpieza automática al 90 % · solo se borran copias de la nube; las del móvil se conservan.',
+                      style: TextStyle(fontSize: 11, color: Colors.white60),
+                    ),
+                  ],
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -2889,6 +2920,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _mediaLoading = true;
     try {
       final result = await mediaService.list(room, deviceId, topicId);
+      mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
+      mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
       final rows = ((result['items'] as List?) ?? const [])
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
