@@ -15,12 +15,13 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { room, device_id, token, platform = "android" } = await req.json();
+    const { room, device_id, token, platform = "android", action = "register" } = await req.json();
     if (
       typeof room !== "string" || room.trim().length < 4 || room.length > 128 ||
       typeof device_id !== "string" || device_id.length < 1 || device_id.length > 200 ||
-      typeof token !== "string" || token.length < 20 || token.length > 4096 ||
-      platform !== "android"
+      !["register", "unregister"].includes(action) ||
+      (action === "register" && (typeof token !== "string" || token.length < 20 || token.length > 4096)) ||
+      (action === "register" && platform !== "android")
     ) {
       return Response.json({ error: "Invalid registration data" }, { status: 400, headers: corsHeaders });
     }
@@ -30,6 +31,13 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
       { auth: { persistSession: false } },
     );
+
+    if (action === "unregister") {
+      const { error } = await supabase.from("device_tokens")
+        .delete().eq("room", room.trim().toLowerCase()).eq("device_id", device_id);
+      if (error) throw error;
+      return Response.json({ unregistered: true }, { headers: corsHeaders });
+    }
 
     const { error } = await supabase.from("device_tokens").upsert({
       room: room.trim().toLowerCase(),
