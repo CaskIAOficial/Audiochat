@@ -103,6 +103,33 @@ String get myName => prefs.getString('name') ?? '';
 @pragma('vm:entry-point')
 Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
+  final data = message.data;
+  final messageId = data['message_id'] ?? '';
+  final topicId = data['topic_id'] ?? '';
+  final title = data['notification_title'] ?? 'Chat';
+  final body = data['notification_body'] ?? 'Mensaje nuevo';
+  if (messageId.isEmpty || topicId.isEmpty) return;
+
+  final backgroundNotifier = FlutterLocalNotificationsPlugin();
+  await backgroundNotifier.initialize(const InitializationSettings(
+    android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+  ));
+  await backgroundNotifier.show(
+    _stableNotificationId(messageId),
+    title,
+    body,
+    NotificationDetails(
+      android: AndroidNotificationDetails(
+        'mensajes',
+        'Mensajes',
+        channelDescription: 'Avisos de mensajes y audios nuevos',
+        importance: Importance.high,
+        priority: Priority.high,
+        groupKey: _notificationGroupKey(topicId),
+        setAsGroupSummary: false,
+      ),
+    ),
+  );
 }
 
 Future<void> _registerDeviceToken(String token) async {
@@ -677,17 +704,30 @@ Future<void> deleteTopic(String topicId, List<Map<String, dynamic>> topicMsgs) a
   await _removeLocal(topicMsgs);
 }
 
-Future<void> notify(String title, String body) {
+int _stableNotificationId(String value) {
+  var hash = 0x811c9dc5;
+  for (final byte in utf8.encode(value)) {
+    hash = ((hash ^ byte) * 0x01000193) & 0x7fffffff;
+  }
+  return hash == 0 ? 1 : hash;
+}
+
+String _notificationGroupKey(String topicId) => 'audiochat-topic-$topicId';
+
+Future<void> notify(String title, String body, {required String topicId, required String messageId}) {
   return notifier.show(
-    DateTime.now().millisecondsSinceEpoch ~/ 1000 % 100000,
+    _stableNotificationId(messageId),
     title,
     body,
-    const NotificationDetails(
+    NotificationDetails(
       android: AndroidNotificationDetails(
         'mensajes',
         'Mensajes',
+        channelDescription: 'Avisos de mensajes y audios nuevos',
         importance: Importance.high,
         priority: Priority.high,
+        groupKey: _notificationGroupKey(topicId),
+        setAsGroupSummary: false,
       ),
     ),
   );
@@ -1647,7 +1687,7 @@ class _HomeScreenState extends State<HomeScreen> {
           final preview = m['kind'] == 'audio'
               ? '🎤 Ha enviado un mensaje de voz'
               : '${m['body'] ?? 'Mensaje nuevo'}';
-          notify(chatName, '${m['sender_name']}: $preview');
+          notify(chatName, '${m['sender_name']}: $preview', topicId: '${m['topic_id']}', messageId: '${m['id']}');
         }
       }
     } else if (!prefs.containsKey('heard')) {
@@ -1672,7 +1712,7 @@ class _HomeScreenState extends State<HomeScreen> {
             final preview = m['kind'] == 'audio'
                 ? '🎤 Ha enviado un mensaje de voz'
                 : '${m['body'] ?? 'Mensaje nuevo'}';
-            notify('❗ $chatName', '${m['sender_name']}: $preview');
+            notify('❗ $chatName', '${m['sender_name']}: $preview', topicId: '${m['topic_id']}', messageId: '${m['id']}');
           }
         }
       }
