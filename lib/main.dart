@@ -940,7 +940,7 @@ Future<void> ackDownloadedMessages(Iterable<Map<String, dynamic>> rows) async {
   for (final row in rows) {
     final id = row['id']?.toString() ?? '';
     if (id.isEmpty) continue;
-    if (row['kind'] == 'text') {
+    if (row['kind'] == 'text' && _cachedRoomMessages.containsKey(id)) {
       ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
     } else if (row['kind'] == 'audio' && localIds.contains(id)) {
       try {
