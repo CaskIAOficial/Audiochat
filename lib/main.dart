@@ -3884,12 +3884,26 @@ String quoteText(Map<String, dynamic> m) {
     if (confirmed != true || destination == null) return;
     final messageIds = chosen.where((m) => m['_media'] != true)
         .map((m) => m['id'] as String).toList();
+    final audioIds = chosen.where((m) => m['_media'] != true && m['kind'] == 'audio')
+        .map((m) => m['id'] as String).toList();
+    final textIds = chosen.where((m) => m['_media'] != true && m['kind'] != 'audio')
+        .map((m) => m['id'] as String).toList();
     final mediaIds = chosen.where((m) => m['_media'] == true)
         .map((m) => m['id'] as String).toList();
     try {
-      if (messageIds.isNotEmpty) {
+      if (textIds.isNotEmpty) {
         await sb.from('messages').update({'topic_id': destination})
-            .eq('room', room).inFilter('id', messageIds);
+            .eq('room', room).inFilter('id', textIds);
+      }
+      if (audioIds.isNotEmpty) {
+        final response = await sb.functions.invoke('move-messages', body: {
+          'room': room, 'device_id': deviceId,
+          'from_topic_id': topicId, 'to_topic_id': destination,
+          'message_ids': audioIds,
+        });
+        if (response.status < 200 || response.status >= 300) {
+          throw Exception('El servidor no pudo mover los audios');
+        }
       }
       if (mediaIds.isNotEmpty) {
         await mediaService.moveToTopic(
