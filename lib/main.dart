@@ -35,6 +35,15 @@ final mediaService = MediaService.instance;
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 String? _sharedPlayingMessageId;
+String? _sharedPlayingTopicId;
+StreamSubscription<Duration>? _sharedPositionSubscription;
+StreamSubscription<void>? _sharedCompletionSubscription;
+bool _restoringSavedPlayback = false;
+String? _restoreAttemptedId;
+int _lastPlaybackWriteMs = 0;
+const _savedPlaybackIdKey = 'saved_playback_message_id';
+const _savedPlaybackTopicKey = 'saved_playback_topic_id';
+const _savedPlaybackPositionKey = 'saved_playback_position_ms';
 final ValueNotifier<int> mediaUsedBytes = ValueNotifier<int>(0);
 final ValueNotifier<int> mediaQuotaBytes = ValueNotifier<int>(1024 * 1024 * 1024);
 
@@ -111,6 +120,7 @@ Future<void> _openSystemNotificationChannel(String channelId) async =>
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
 String? _pendingNotificationTopicId;
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
+Set<String> _unheardOverrides = {}; // volver a marcar como no escuchado, solo en este móvil
 bool storageDeleteBlocked = false; // falta el permiso de borrado en Supabase
 bool _firebaseReady = false;
 bool _appInForeground = true;
@@ -570,15 +580,62 @@ Set<String> unavailableIds() => {
 List<Map<String, dynamic>> sorted(List<Map<String, dynamic>> d) =>
     [...d]..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
 
-bool isHeard(String id) => _heard.contains(id);
+bool isHeard(String id) => _heard.contains(id) && !_unheardOverrides.contains(id);
+
 void markHeard(Iterable<String> ids) {
+  final values = ids.toSet();
   final before = _heard.length;
-  _heard.addAll(ids);
-  if (_heard.length != before) {
+  final hadOverrides = values.any(_unheardOverrides.contains);
+  _heard.addAll(values);
+  _unheardOverrides.removeAll(values);
+  if (_heard.length != before || hadOverrides) {
     var list = _heard.toList();
     if (list.length > 3000) list = list.sublist(list.length - 3000);
     prefs.setStringList('heard', list);
+    prefs.setStringList('unheard_overrides', _unheardOverrides.toList());
   }
+}
+
+/// Revierte el indicador de escucha únicamente en este dispositivo.
+/// No escribe ni modifica el recibo remoto del otro participante.
+void markUnheard(Iterable<String> ids) {
+  final values = ids.toSet();
+  if (values.isEmpty) return;
+  _heard.removeAll(values);
+  _unheardOverrides.addAll(values);
+  for (final id in values) {
+    _receipts[id]?.remove('heard_at');
+    if (_receipts[id]?.isEmpty == true) _receipts.remove(id);
+  }
+  prefs.setStringList('heard', _heard.toList());
+  prefs.setStringList('unheard_overrides', _unheardOverrides.toList());
+  prefs.setString('receipts', jsonEncode(_receipts.map((k, v) => MapEntry(k, v.toList()))));
+}
+
+Future<void> _saveSharedPlaybackPosition({
+  Duration? position,
+  bool force = false,
+}) async {
+  if (_restoringSavedPlayback) return;
+  final id = _sharedPlayingMessageId;
+  if (id == null) return;
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (!force && now - _lastPlaybackWriteMs < 1000) return;
+  _lastPlaybackWriteMs = now;
+  try {
+    final current = position ?? await _sharedChatAudioPlayer.getCurrentPosition() ?? Duration.zero;
+    await prefs.setString(_savedPlaybackIdKey, id);
+    await prefs.setString(_savedPlaybackTopicKey, _sharedPlayingTopicId ?? prefs.getString(_savedPlaybackTopicKey) ?? '');
+    await prefs.setInt(_savedPlaybackPositionKey, current.inMilliseconds);
+  } catch (e) {
+    debugPrint('Audiochat: no se pudo guardar la posición del audio: $e');
+  }
+}
+
+Future<void> _clearSavedPlayback() async {
+  await prefs.remove(_savedPlaybackIdKey);
+  await prefs.remove(_savedPlaybackTopicKey);
+  await prefs.remove(_savedPlaybackPositionKey);
 }
 
 void snack(BuildContext c, String s) =>
@@ -1304,7 +1361,17 @@ Future<bool> importBackup() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
+  // Persistencia global: sigue registrando la posición aunque el usuario salga del tema.
+  _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
+    unawaited(_saveSharedPlaybackPosition(position: position));
+  });
+  _sharedCompletionSubscription ??= _sharedChatAudioPlayer.onPlayerComplete.listen((_) {
+    _sharedPlayingMessageId = null;
+    _sharedPlayingTopicId = null;
+    unawaited(_clearSavedPlayback());
+  });
   _heard = (prefs.getStringList('heard') ?? []).toSet();
+  _unheardOverrides = (prefs.getStringList('unheard_overrides') ?? []).toSet();
   await loadLocalIds();
   // Limpia la URL por si se copió con algo extra (/rest/v1/, barra final, espacios)
   final u = Uri.parse(_supabaseUrl.trim());
@@ -1433,6 +1500,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appInForeground = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_saveSharedPlaybackPosition(force: true));
+    }
     if (state == AppLifecycleState.resumed) {
       flushOutbox();
       flushReceipts();
@@ -1677,6 +1749,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? remindTimer;
   List<String> _localTopicOrder = [];
   Timer? _automaticUpdateTimer;
+  bool _autoResumeNavigationAttempted = false;
 
   @override
   void initState() {
@@ -1732,14 +1805,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // Abre el tema exacto al que pertenecía la notificación pulsada.
   void _openPendingNotificationTopic() {
-    final targetId = _pendingNotificationTopicId;
-    if (!mounted || !topicsLoaded || targetId == null || targetId.isEmpty) return;
+    final notificationTarget = _pendingNotificationTopicId;
+    final isPlaybackResume = notificationTarget == null || notificationTarget.isEmpty;
+    if (!mounted || !topicsLoaded || (isPlaybackResume && _autoResumeNavigationAttempted)) return;
+    final targetId = isPlaybackResume
+        ? prefs.getString(_savedPlaybackTopicKey)
+        : notificationTarget;
+    if (targetId == null || targetId.isEmpty) return;
     final matches = topics.where((t) => '${t['id']}' == targetId);
     if (matches.isEmpty) {
       // El tema puede llegar en una actualización posterior; conserva el destino.
       return;
     }
-    _pendingNotificationTopicId = null;
+    if (isPlaybackResume) {
+      _autoResumeNavigationAttempted = true;
+    } else {
+      _pendingNotificationTopicId = null;
+      _autoResumeNavigationAttempted = true;
+    }
     final topic = Map<String, dynamic>.from(matches.first);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
@@ -3192,12 +3275,35 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic>? replyTo; // mensaje al que se está respondiendo
   bool _buzzSending = false;
   final _keys = <String, GlobalKey>{}; // para saltar a un mensaje concreto
+  final _mediaReplyCache = <String, Map<String, dynamic>>{};
   String? _hlId; // mensaje resaltado un momento
 
   String get topicId => widget.topic['id'] as String;
 
   /// Resumen corto de un mensaje, para la cita de una respuesta.
-  String quoteText(Map<String, dynamic> m) {
+  String? encodeReplyTarget(Map<String, dynamic>? message) =>
+      message?['id'] as String?;
+
+  Future<void> _loadMediaReplyDetails(List<Map<String, dynamic>> messages) async {
+    final mediaIds = messages
+        .map((m) => m['reply_to']?.toString())
+        .whereType<String>()
+        .where((id) => !_mediaReplyCache.containsKey(id) &&
+            !msgs.any((m) => m['id'] == id) &&
+            !mediaMsgs.any((m) => m['id'] == id))
+        .toSet();
+    for (final id in mediaIds) {
+      try {
+        final item = await mediaService.getItem(
+          room: room, deviceId: deviceId, mediaId: id,
+        );
+        if (item != null) _mediaReplyCache[id] = item;
+      } catch (_) {}
+    }
+    if (mounted && mediaIds.isNotEmpty) setState(() {});
+  }
+
+String quoteText(Map<String, dynamic> m) {
     if (m['_media'] == true) {
       if (m['kind'] == 'photo') return '📷 Foto';
       if (m['kind'] == 'video') return '🎬 Vídeo';
@@ -3269,6 +3375,7 @@ class _ChatScreenState extends State<ChatScreen> {
               .map((m) => m['id'] as String),
           'heard_at');
       setState(() => msgs = s);
+      unawaited(_loadMediaReplyDetails(s));
     });
   }
 
@@ -3556,7 +3663,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final file = File(path);
     try {
       // Un único archivo de audio por mensaje; se conserva el envío en segundo plano.
-      final rid = replyTo?['id'] as String?;
+      final rid = encodeReplyTarget(replyTo);
       await enqueueAudio(topicId, file, duration * 1000, replyTo: rid);
       if (!mounted) return;
       setState(() {
@@ -3596,7 +3703,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = textC.text.trim();
     if (text.isEmpty) return;
     textC.clear();
-    final rid = replyTo?['id'] as String?;
+    final rid = encodeReplyTarget(replyTo);
     setState(() => replyTo = null);
     try {
       await enqueueText(topicId, text, replyTo: rid);
@@ -3641,6 +3748,109 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _toggleSelect(String id) =>
       setState(() => selected.remove(id) ? null : selected.add(id));
+
+  void _markSelectedUnheard() {
+    final ids = msgs
+        .where((m) =>
+            selected.contains(m['id']) &&
+            m['kind'] == 'audio' &&
+            m['sender_id'] != deviceId)
+        .map((m) => m['id'] as String)
+        .toList();
+    if (ids.isEmpty) return;
+    markUnheard(ids);
+    if (_sharedPlayingMessageId != null && ids.contains(_sharedPlayingMessageId)) {
+      unawaited(_sharedChatAudioPlayer.pause());
+      unawaited(_saveSharedPlaybackPosition(force: true));
+    }
+    setState(selected.clear);
+    snack(context, ids.length == 1
+        ? 'Audio marcado como no escuchado en este móvil'
+        : '${ids.length} audios marcados como no escuchados en este móvil');
+  }
+
+  Future<void> _moveSelected() async {
+    final chosen = [
+      ...msgs,
+      ...mediaMsgs.map((m) => {...m, 'sender_id': m['sender_device_id'], '_media': true}),
+    ].where((m) => selected.contains(m['id']) && m['_pending'] != true).toList();
+    if (chosen.isEmpty) return;
+    List<Map<String, dynamic>> available = [];
+    try {
+      final rows = await sb.from('topics').select('id,name,emoji')
+          .eq('room', room).order('created_at', ascending: true);
+      available = (rows as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .where((t) => t['id'] != topicId)
+          .toList();
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudieron cargar los temas: $e');
+      return;
+    }
+    if (available.isEmpty) {
+      snack(context, 'No hay otro tema al que mover estos mensajes');
+      return;
+    }
+    String? targetId;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, refreshDialog) => AlertDialog(
+          title: const Text('Mover mensajes a otro tema'),
+          content: DropdownButtonFormField<String>(
+            value: targetId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Tema de destino'),
+            items: [
+              for (final t in available)
+                DropdownMenuItem<String>(
+                  value: t['id'] as String,
+                  child: Text('${t['emoji'] ?? '💬'} ${t['name'] ?? 'Tema'}'),
+                ),
+            ],
+            onChanged: (value) => refreshDialog(() => targetId = value),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: targetId == null ? null : () => Navigator.pop(dialogContext, true),
+              child: const Text('Mover'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final destination = targetId;
+    if (confirmed != true || destination == null) return;
+    final messageIds = chosen.where((m) => m['_media'] != true)
+        .map((m) => m['id'] as String).toList();
+    final mediaIds = chosen.where((m) => m['_media'] == true)
+        .map((m) => m['id'] as String).toList();
+    try {
+      if (messageIds.isNotEmpty) {
+        await sb.from('messages').update({'topic_id': destination})
+            .eq('room', room).inFilter('id', messageIds);
+      }
+      if (mediaIds.isNotEmpty) {
+        await mediaService.moveToTopic(
+          room: room, deviceId: deviceId, fromTopicId: topicId,
+          toTopicId: destination, mediaIds: mediaIds,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        msgs.removeWhere((m) => messageIds.contains(m['id']));
+        mediaMsgs.removeWhere((m) => mediaIds.contains(m['id']));
+        selected.clear();
+      });
+      unawaited(_refreshMedia());
+      final target = available.firstWhere((t) => t['id'] == destination);
+      snack(context, '${chosen.length} mensaje(s) movido(s) a ${target['name']}');
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudieron mover todos los mensajes: $e');
+      unawaited(_refreshMedia());
+    }
+  }
 
   Future<void> _copySelected() async {
     final list = msgs.where((m) => selected.contains(m['id']) && m['kind'] == 'text').toList();
@@ -4098,6 +4308,63 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  void _showEmojiPicker() {
+    const emojis = [
+      '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😍','🥰',
+      '😘','😎','🤔','🙄','😴','😭','😡','🥳','🤗','🤝','👏','👍',
+      '👎','❤️','🧡','💛','💚','💙','💜','🖤','💔','🔥','✨','🎉',
+      '💯','🙏','👌','🤌','💪','👀','🐱','🐶','🍕','☕','⚽','🏍️',
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kBarDark,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Expanded(child: Text('Emojis', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
+                  IconButton(onPressed: () => Navigator.pop(sheetContext), icon: const Icon(Icons.close)),
+                ],
+              ),
+              SizedBox(
+                height: 230,
+                child: GridView.builder(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 8, mainAxisSpacing: 4, crossAxisSpacing: 4,
+                  ),
+                  itemCount: emojis.length,
+                  itemBuilder: (_, index) => InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      final value = emojis[index];
+                      final current = textC.value;
+                      final selection = current.selection;
+                      final start = selection.isValid ? selection.start : current.text.length;
+                      final end = selection.isValid ? selection.end : current.text.length;
+                      final updated = current.text.replaceRange(start, end, value);
+                      textC.value = TextEditingValue(
+                        text: updated,
+                        selection: TextSelection.collapsed(offset: start + value.length),
+                      );
+                      setState(() {});
+                      Navigator.pop(sheetContext);
+                    },
+                    child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _inputBar() {
     return SafeArea(
       child: Padding(
@@ -4177,6 +4444,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       PopupMenuItem(value: 'document', child: ListTile(leading: Icon(Icons.insert_drive_file), title: Text('Enviar documento'))),
                     ],
                   ),
+                  IconButton(
+                    tooltip: 'Insertar emoji',
+                    onPressed: _showEmojiPicker,
+                    icon: const Icon(Icons.emoji_emotions_outlined),
+                  ),
                   Expanded(
                     child: TextField(
                       controller: textC,
@@ -4229,6 +4501,13 @@ class _ChatScreenState extends State<ChatScreen> {
         .toList();
     final unheardCount = unheardList.length;
     final anyImpUnheard = unheardList.any((m) => m['important'] == true);
+    final selectedReceivedAudioIds = msgs
+        .where((m) =>
+            selected.contains(m['id']) &&
+            m['kind'] == 'audio' &&
+            m['sender_id'] != deviceId)
+        .map((m) => m['id'] as String)
+        .toList();
     return PopScope(
       canPop: selected.isEmpty,
       onPopInvokedWithResult: (didPop, _) {
@@ -4259,6 +4538,17 @@ class _ChatScreenState extends State<ChatScreen> {
                     icon: const Icon(Icons.copy),
                     onPressed: _copySelected,
                   ),
+                  IconButton(
+                    tooltip: 'Mover al tema…',
+                    icon: const Icon(Icons.drive_file_move_outline),
+                    onPressed: _moveSelected,
+                  ),
+                  if (selectedReceivedAudioIds.isNotEmpty)
+                    IconButton(
+                      tooltip: 'Marcar como no escuchado (solo en este móvil)',
+                      icon: const Icon(Icons.mark_email_unread_outlined),
+                      onPressed: _markSelectedUnheard,
+                    ),
                   if (selected.length == 1)
                     IconButton(
                       tooltip: 'Editar mensaje propio',
@@ -4341,6 +4631,15 @@ class _ChatScreenState extends State<ChatScreen> {
                             final id = m['id'] as String;
                             final isPend = m['_pending'] == true;
                             final rid = m['reply_to'] as String?;
+                            Map<String, dynamic>? mediaReply = _mediaReplyCache[rid];
+                            if (mediaReply == null && rid != null) {
+                              for (final item in mediaMsgs) {
+                                if (item['id'] == rid) {
+                                  mediaReply = item;
+                                  break;
+                                }
+                              }
+                            }
                             final orig = rid == null
                                 ? null
                                 : msgs.cast<Map<String, dynamic>?>().firstWhere(
@@ -4350,6 +4649,10 @@ class _ChatScreenState extends State<ChatScreen> {
                               return MediaBubble(
                                 key: ValueKey('media_$id'),
                                 message: m,
+                                selecting: selected.isNotEmpty,
+                                selected: selected.contains(id),
+                                onToggle: () => _toggleSelect(id),
+                                onReply: () => setState(() => replyTo = m),
                               );
                             }
                             return Bubble(
@@ -4358,12 +4661,15 @@ class _ChatScreenState extends State<ChatScreen> {
                               highlight: _hlId == id,
                               quote: rid == null
                                   ? null
-                                  : (orig == null
-                                      ? ('', 'Mensaje eliminado')
-                                      : (orig['sender_id'] == deviceId
-                                          ? 'Tú'
-                                          : '${orig['sender_name']}',
-                                          quoteText(orig))),
+                                  : mediaReply != null
+                                      ? (mediaReply['sender_device_id'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                          quoteText({...mediaReply, '_media': true}))
+                                      : (orig == null
+                                          ? ('', 'Mensaje eliminado')
+                                          : (orig['sender_id'] == deviceId
+                                              ? 'Tú'
+                                              : '${orig['sender_name']}',
+                                              quoteText(orig))),
                               onQuoteTap: rid == null || orig == null
                                   ? null
                                   : () => _goToMessage(rid),
@@ -4431,7 +4737,18 @@ class _ChatScreenState extends State<ChatScreen> {
 
 class MediaBubble extends StatefulWidget {
   final Map<String, dynamic> message;
-  const MediaBubble({super.key, required this.message});
+  final bool selecting;
+  final bool selected;
+  final VoidCallback onToggle;
+  final VoidCallback onReply;
+  const MediaBubble({
+    super.key,
+    required this.message,
+    required this.selecting,
+    required this.selected,
+    required this.onToggle,
+    required this.onReply,
+  });
 
   @override
   State<MediaBubble> createState() => _MediaBubbleState();
@@ -4439,6 +4756,7 @@ class MediaBubble extends StatefulWidget {
 
 class _MediaBubbleState extends State<MediaBubble> {
   bool _opening = false;
+  double _dragX = 0;
 
   Future<File> _file() => mediaService.localFile(
     widget.message['id'] as String, widget.message['mime_type'] as String,
@@ -4548,8 +4866,23 @@ class _MediaBubbleState extends State<MediaBubble> {
     final fileFuture = _file();
     final time = DateTime.parse(m['created_at'] as String).toLocal();
     return GestureDetector(
-      onTap: _open,
-      child: Align(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: widget.onToggle,
+      onTap: widget.selecting ? widget.onToggle : _open,
+      onHorizontalDragUpdate: widget.selecting
+          ? null
+          : (details) => setState(() => _dragX = (_dragX + details.delta.dx).clamp(0.0, 70.0)),
+      onHorizontalDragEnd: widget.selecting
+          ? null
+          : (_) {
+              final shouldReply = _dragX > 45;
+              setState(() => _dragX = 0);
+              if (shouldReply) widget.onReply();
+            },
+      onHorizontalDragCancel: () => setState(() => _dragX = 0),
+      child: Transform.translate(
+        offset: Offset(_dragX, 0),
+        child: Align(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
           margin: EdgeInsets.fromLTRB(4, 4, 4, 4),
@@ -4557,6 +4890,7 @@ class _MediaBubbleState extends State<MediaBubble> {
           decoration: BoxDecoration(
             color: bubbleColor(m['topic_id'] as String, mine),
             borderRadius: BorderRadius.circular(14),
+            border: widget.selected ? Border.all(color: kAccent, width: 2) : null,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -4629,6 +4963,7 @@ class _MediaBubbleState extends State<MediaBubble> {
             ],
           ),
         ),
+        ),
       ),
     );
   }
@@ -4689,7 +5024,50 @@ class _BubbleState extends State<Bubble> {
     dur = Duration(milliseconds: (widget.m['duration_ms'] as int?) ?? 0);
     localTick.addListener(_tick);
     requestsNotifier.addListener(_tick);
-    if (isAudio) _bindSharedPlayer();
+    if (isAudio) {
+      _bindSharedPlayer();
+      if (prefs.getString(_savedPlaybackIdKey) == id &&
+          prefs.getString(_savedPlaybackTopicKey) == widget.m['topic_id'] &&
+          (prefs.getInt(_savedPlaybackPositionKey) ?? 0) > 0) {
+        unawaited(_restoreSavedPlayback());
+      }
+    }
+  }
+
+  Future<void> _restoreSavedPlayback() async {
+    if (_restoringSavedPlayback || _restoreAttemptedId == id) return;
+    final savedPosition = prefs.getInt(_savedPlaybackPositionKey) ?? 0;
+    if (savedPosition <= 0 ||
+        prefs.getString(_savedPlaybackIdKey) != id ||
+        prefs.getString(_savedPlaybackTopicKey) != widget.m['topic_id']) return;
+    _restoreAttemptedId = id;
+    _restoringSavedPlayback = true;
+    final p = _sharedChatAudioPlayer;
+    try {
+      final file = await localFile(id);
+      final hasLocal = await file.exists();
+      final url = widget.m['audio_url'] as String?;
+      if (!hasLocal && (url == null || url.isEmpty)) return;
+      await p.stop();
+      _sharedPlayingMessageId = id;
+      _sharedPlayingTopicId = widget.m['topic_id'] as String;
+      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
+      await p.seek(Duration(milliseconds: savedPosition));
+      await p.setPlaybackRate(speed);
+      if (mounted) {
+        setState(() {
+          pos = Duration(milliseconds: savedPosition);
+          playing = true;
+        });
+      }
+      debugPrint('Audiochat: audio restaurado desde ${savedPosition} ms');
+    } catch (e) {
+      _sharedPlayingMessageId = null;
+      _sharedPlayingTopicId = null;
+      debugPrint('Audiochat: no se pudo restaurar el audio: $e');
+    } finally {
+      _restoringSavedPlayback = false;
+    }
   }
 
   void _bindSharedPlayer() {
@@ -4747,12 +5125,22 @@ class _BubbleState extends State<Bubble> {
     player = p;
     if (playing && _sharedPlayingMessageId == id) {
       await p.pause();
+      await _saveSharedPlaybackPosition(force: true);
     } else if (_sharedPlayingMessageId == id && p.state == PlayerState.paused) {
       await p.resume();
+      await _saveSharedPlaybackPosition(force: true);
     } else {
       // Cambia la pista global sin destruir el reproductor al salir de la pantalla.
+      if (_sharedPlayingMessageId != null) {
+        await _saveSharedPlaybackPosition(force: true);
+      }
       await p.stop();
       _sharedPlayingMessageId = id;
+      _sharedPlayingTopicId = widget.m['topic_id'] as String;
+      _restoreAttemptedId = null;
+      await prefs.setString(_savedPlaybackIdKey, id);
+      await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
+      await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
       try {
         await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
@@ -4924,18 +5312,36 @@ class _BubbleState extends State<Bubble> {
                         ),
                       ),
                     ),
+                  if (unheard)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(left: 2, bottom: 5),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withValues(alpha: 0.18),
+                          border: Border.all(color: Colors.redAccent, width: 1.4),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.mark_email_unread, color: Colors.redAccent, size: 15),
+                            SizedBox(width: 5),
+                            Text('NO ESCUCHADO', style: TextStyle(
+                              color: Colors.redAccent, fontSize: 11,
+                              fontWeight: FontWeight.w900, letterSpacing: 0.6,
+                            )),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (expired)
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: screenW * 0.68),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (unheard)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 2),
-                              child: Icon(Icons.error,
-                                  color: Colors.redAccent, size: 20),
-                            ),
                           IconButton(
                             onPressed: waitingReq ? null : widget.onRequest,
                             icon: Icon(waitingReq
@@ -4965,12 +5371,6 @@ class _BubbleState extends State<Bubble> {
                       width: audioW,
                       child: Row(
                         children: [
-                          if (unheard)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 2),
-                              child: Icon(Icons.error,
-                                  color: Colors.redAccent, size: 20),
-                            ),
                           IconButton(
                             onPressed: _toggle,
                             color: blinkNow

@@ -103,6 +103,8 @@ class MediaService {
     required String room,
     required String deviceId,
     String? topicId,
+    String? toTopicId,
+    List<String>? mediaIds,
     String? mediaId,
     String? kind,
     String? mime,
@@ -119,6 +121,7 @@ class MediaService {
       request.headers.set('x-audiochat-device-id', deviceId);
       request.headers.set('x-audiochat-action', action);
       if (topicId != null) request.headers.set('x-audiochat-topic-id', topicId);
+      if (toTopicId != null) request.headers.set('x-audiochat-to-topic-id', toTopicId);
       if (mediaId != null) request.headers.set('x-audiochat-media-id', mediaId);
       if (kind != null) request.headers.set('x-audiochat-kind', kind);
       if (mime != null) request.headers.set('x-audiochat-mime', mime);
@@ -131,7 +134,7 @@ class MediaService {
       if (bytes != null) {
         request.add(bytes);
       } else {
-        request.write('{}');
+        request.write(mediaIds == null ? '{}' : jsonEncode({'media_ids': mediaIds}));
       }
       final response = await request.close().timeout(const Duration(seconds: 60));
       final body = await utf8.decoder.bind(response).join();
@@ -153,6 +156,31 @@ class MediaService {
 
   Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
       _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
+
+  Future<Map<String, dynamic>?> getItem({
+    required String room,
+    required String deviceId,
+    required String mediaId,
+  }) async {
+    final result = await _request(
+      action: 'get_item', room: room, deviceId: deviceId, mediaId: mediaId,
+    );
+    final item = result['item'];
+    return item is Map ? Map<String, dynamic>.from(item) : null;
+  }
+
+  Future<void> moveToTopic({
+    required String room,
+    required String deviceId,
+    required String fromTopicId,
+    required String toTopicId,
+    required List<String> mediaIds,
+  }) async {
+    await _request(
+      action: 'move_topic', room: room, deviceId: deviceId,
+      topicId: fromTopicId, toTopicId: toTopicId, mediaIds: mediaIds,
+    );
+  }
 
   /// Elimina únicamente las copias remotas de fotos y vídeos de esta sala.
   /// Los archivos locales y la cola de subidas pendientes se conservan.
