@@ -46,7 +46,7 @@ Deno.serve(async (req) => {
     );
 
     // Solo los dos dispositivos ya registrados en la sala pueden crear una cuenta.
-    const { data: slot, error: slotError } = await admin.from("push_tokens")
+    const { data: slot, error: slotError } = await admin.from("room_device_slots")
       .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
     if (slotError) throw slotError;
     if (!slot) return Response.json({ error: "Este dispositivo no es uno de los dos móviles autorizados." }, { status: 403, headers: cors });
