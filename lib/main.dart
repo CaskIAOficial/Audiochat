@@ -811,6 +811,7 @@ bool _restoreMessagesCapped = false;
 bool _restoreMediaCapped = false;
 DateTime? _messageRestoreCutoff;
 DateTime? _mediaRestoreCutoff;
+Set<String> _restoredMediaIds = <String>{};
 
 List<Map<String, dynamic>> _latestTwentyPercentPerKind(
   List<Map<String, dynamic>> rows,
@@ -845,6 +846,7 @@ Future<void> loadMessageCache(String roomCode) async {
   final mediaCutoff = prefs.getString('cloud_media_restore_cutoff_$roomCode');
   _messageRestoreCutoff = messageCutoff == null ? null : DateTime.tryParse(messageCutoff);
   _mediaRestoreCutoff = mediaCutoff == null ? null : DateTime.tryParse(mediaCutoff);
+  _restoredMediaIds = (prefs.getStringList('cloud_media_restore_ids_$roomCode') ?? <String>[]).toSet();
   if (_restoreMessagesCapped && _messageRestoreCutoff == null) {
     _messageRestoreCutoff = DateTime.now().toUtc();
     await prefs.setString('cloud_messages_restore_cutoff_$roomCode',
@@ -2686,6 +2688,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
       if (_restoreMediaCapped && allRestoreDownloadsSucceeded) {
+        _restoredMediaIds = restoreItems.map((item) => '${item['id']}').toSet();
+        await prefs.setStringList('cloud_media_restore_ids_$room', _restoredMediaIds.toList());
         _restoreMediaCapped = false;
         await prefs.setBool('cloud_media_restore_done_$room', true);
       }
@@ -4130,7 +4134,11 @@ String quoteText(Map<String, dynamic> m) {
         .order('created_at', ascending: true)
         .listen((d) {
       if (!mounted) return;
-      final s = sorted(d);
+      final s = mergeMessageCache(d);
+      unawaited(() async {
+        final cached = await persistMessageCache(s);
+        if (cached) await ackDownloadedMessages(d);
+      }());
       // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
       markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
       // Avisa al otro de que has visto sus mensajes (y leído sus textos)
@@ -4173,9 +4181,17 @@ String quoteText(Map<String, dynamic> m) {
       final result = await mediaService.list(room, deviceId, topicId);
       mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
       mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
-      final rows = ((result['items'] as List?) ?? const [])
+      final allRows = ((result['items'] as List?) ?? const [])
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
+      final rows = _restoreMediaCapped
+          ? <Map<String, dynamic>>[]
+          : allRows.where((item) {
+              final created = DateTime.tryParse('${item['created_at']}');
+              return _restoredMediaIds.contains('${item['id']}') ||
+                  (_mediaRestoreCutoff == null ||
+                      (created != null && !created.isBefore(_mediaRestoreCutoff!)));
+            }).toList();
       var downloaded = false;
       for (final item in rows) {
         try {
