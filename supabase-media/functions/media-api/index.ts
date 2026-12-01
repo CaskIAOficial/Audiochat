@@ -178,7 +178,10 @@ async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFracti
   let protectedBytes = 0;
   // Nunca bajar del 40 % de la cuota remota acordado para Audiochat.
   const minimumKeepFraction = Math.max(0.40, Math.min(0.95, configuredMinimumKeepFraction ?? 0.40));
-  const minimumKeepBytes = Number((await admin.from("media_config").select("quota_bytes").eq("id", true).single()).data?.quota_bytes ?? QUOTA) * minimumKeepFraction;
+  const { data: cleanupConfig, error: cleanupConfigError } = await admin.from("media_config")
+    .select("quota_bytes").eq("id", true).single();
+  if (cleanupConfigError) throw cleanupConfigError;
+  const minimumKeepBytes = Number(cleanupConfig.quota_bytes ?? QUOTA) * minimumKeepFraction;
   for (const item of [...allItems].reverse()) {
     if (protectedBytes >= minimumKeepBytes) break;
     protectedIds.add(item.id);
