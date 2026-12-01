@@ -41,13 +41,18 @@ insert into public.retention_config (id) values (true) on conflict (id) do nothi
 do $$
 declare token text;
 begin
-  if not exists (select 1 from vault.secrets where name = 'audiochat_retention_cron_token_v84') then
+  select decrypted_secret into token
+  from vault.decrypted_secrets
+  where name = 'audiochat_retention_cron_token_v84';
+
+  if token is null then
     token := encode(gen_random_bytes(32), 'hex');
     perform vault.create_secret(token, 'audiochat_retention_cron_token_v84');
-    update public.retention_config
-      set cron_token_hash = encode(digest(token, 'sha256'), 'hex'), updated_at = now()
-      where id = true;
   end if;
+
+  update public.retention_config
+    set cron_token_hash = encode(digest(token, 'sha256'), 'hex'), updated_at = now()
+    where id = true;
 end $$;
 
 select cron.unschedule(jobid) from cron.job where jobname = 'audiochat-retention-cleanup';
