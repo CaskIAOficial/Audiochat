@@ -3,6 +3,11 @@ create extension if not exists pg_cron;
 create extension if not exists pg_net;
 
 alter table public.push_tokens add column if not exists participant_name text;
+alter table public.push_tokens add column if not exists user_id uuid references auth.users(id) on delete set null;
+drop index if exists public.push_tokens_room_participant_uidx;
+create unique index if not exists push_tokens_room_user_uidx
+  on public.push_tokens (room, user_id) where user_id is not null;
+
 create unique index if not exists push_tokens_room_participant_uidx
   on public.push_tokens (room, lower(participant_name))
   where participant_name is not null and length(trim(participant_name)) > 0;
