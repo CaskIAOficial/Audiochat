@@ -1723,20 +1723,51 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
       context: context,
       builder: (c) => AlertDialog(
         title: Text('Nueva versión v$latest'),
-        content: Text('Tienes la v$_buildNumber. Se descargará el APK y '
-            'solo tendrás que abrirlo para instalar.'),
+        content: Text('Tienes la v$_buildNumber. Audiochat descargará la '
+            'actualización y abrirá el instalador de Android. No necesitas '
+            'desinstalar la versión actual.'),
         actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c, false),
-              child: const Text('Ahora no')),
-          FilledButton(
-              onPressed: () => Navigator.pop(c, true),
-              child: const Text('Descargar')),
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Ahora no')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Descargar e instalar')),
         ],
       ),
     );
     if (ok == true) {
-      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!context.mounted) return;
+      snack(context, 'Descargando Audiochat v$latest…');
+      final downloadClient = HttpClient();
+      try {
+        final request = await downloadClient.getUrl(Uri.parse(url));
+        request.followRedirects = true;
+        request.headers.set('Accept', 'application/vnd.android.package-archive');
+        final response = await request.close();
+        if (response.statusCode != HttpStatus.ok) {
+          throw HttpException('GitHub respondió ' + response.statusCode.toString());
+        }
+        final temp = await getTemporaryDirectory();
+        final apkFile = File(temp.path + '/audiochat-update-v' + latest.toString() + '.apk');
+        if (await apkFile.exists()) await apkFile.delete();
+        final sink = apkFile.openWrite();
+        var received = 0;
+        await for (final chunk in response) {
+          received += chunk.length;
+          sink.add(chunk);
+        }
+        await sink.flush();
+        await sink.close();
+        if (received < 1024 * 1024 || !await apkFile.exists() || await apkFile.length() != received) {
+          if (await apkFile.exists()) await apkFile.delete();
+          throw const FormatException('La descarga del APK está incompleta.');
+        }
+        if (!context.mounted) return;
+        snack(context, 'Descarga terminada. Abriendo instalador…');
+        final result = await OpenFilex.open(apkFile.path, type: 'application/vnd.android.package-archive');
+        if (result.type != ResultType.done && context.mounted) {
+          snack(context, 'No se pudo abrir el instalador: ' + result.message);
+        }
+      } finally {
+        downloadClient.close(force: true);
+      }
     }
   } catch (e) {
     if (context.mounted && !silent) snack(context, 'Error al buscar actualización: $e');
