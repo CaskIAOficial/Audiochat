@@ -98,10 +98,6 @@ $;
 revoke all on function public.audiochat_claim_room_member(text, uuid, text, text, boolean) from public, anon, authenticated;
 grant execute on function public.audiochat_claim_room_member(text, uuid, text, text, boolean) to service_role;
 
-create unique index if not exists push_tokens_room_participant_uidx
-  on public.push_tokens (room, lower(participant_name))
-  where participant_name is not null and length(trim(participant_name)) > 0;
-
 create table if not exists public.message_download_acks (
   message_id uuid not null references public.messages(id) on delete cascade,
   room text not null,
@@ -113,9 +109,8 @@ create index if not exists message_download_acks_room_message_idx
   on public.message_download_acks (room, message_id);
 alter table public.message_download_acks enable row level security;
 drop policy if exists "message download acknowledgements" on public.message_download_acks;
-create policy "message download acknowledgements" on public.message_download_acks
-  for all to anon using (true) with check (true);
-grant select, insert, update on public.message_download_acks to anon, authenticated;
+drop policy if exists "message download acknowledgements" on public.message_download_acks;
+grant select, insert, update on public.message_download_acks to authenticated;
 grant all on public.message_download_acks to service_role;
 
 -- Acceso privado: solo las dos cuentas asociadas a los dos dispositivos de la sala.
