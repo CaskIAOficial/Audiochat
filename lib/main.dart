@@ -2481,7 +2481,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: topics.isEmpty
+      body: Column(
+        children: [
+          _MiniPlayerBar(topics: topics),
+          Expanded(child: topics.isEmpty
           ? const Center(
               child: Padding(
                 padding: EdgeInsets.all(32),
@@ -2569,8 +2572,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 );
               },
-            ),
-      bottomNavigationBar: _MiniPlayerBar(topics: topics),
+            )),
+          ],
+        ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _newTopic,
         icon: const Icon(Icons.add),
