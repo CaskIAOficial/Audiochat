@@ -128,11 +128,16 @@ activity = pathlib.Path("android/app/src/main/kotlin/com/amigos/audio_chat/MainA
 activity.parent.mkdir(parents=True, exist_ok=True)
 activity.write_text('''package com.amigos.audio_chat
 
+import android.content.ContentValues
 import android.content.Intent
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
 
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -158,6 +163,62 @@ class MainActivity : FlutterActivity() {
                     }
                 } else {
                     result.notImplemented()
+                }
+            }
+
+        // Publica las fotos y vídeos recibidos en MediaStore para que aparezcan
+        // en Google Fotos y en las aplicaciones de Galería del dispositivo.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/media_gallery")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "saveMedia") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                try {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        result.error("ANDROID_VERSION", "Guardar automáticamente en galería requiere Android 10 o superior.", null)
+                        return@setMethodCallHandler
+                    }
+                    val path = call.argument<String>("path")
+                    val id = call.argument<String>("id")
+                    val mime = call.argument<String>("mimeType")
+                    if (path.isNullOrBlank() || id.isNullOrBlank() || mime.isNullOrBlank() ||
+                        (!mime.startsWith("image/") && !mime.startsWith("video/"))) {
+                        result.error("INVALID_MEDIA", "Datos de foto o vídeo no válidos.", null)
+                        return@setMethodCallHandler
+                    }
+                    val source = File(path)
+                    if (!source.exists() || source.length() <= 0L) {
+                        result.error("FILE_MISSING", "El archivo multimedia no está disponible.", null)
+                        return@setMethodCallHandler
+                    }
+                    val isVideo = mime.startsWith("video/")
+                    val collection = if (isVideo) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                                     else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    val extension = source.extension.ifBlank { if (isVideo) "mp4" else "jpg" }
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, "Audiochat_${id}.${extension}")
+                        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, if (isVideo) "Movies/Audiochat" else "Pictures/Audiochat")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(collection, values)
+                        ?: throw IllegalStateException("Android no pudo crear el elemento de galería.")
+                    try {
+                        contentResolver.openOutputStream(uri, "w")!!.use { output ->
+                            FileInputStream(source).use { input -> input.copyTo(output) }
+                        }
+                        val published = ContentValues().apply {
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }
+                        contentResolver.update(uri, published, null, null)
+                        result.success(uri.toString())
+                    } catch (error: Exception) {
+                        contentResolver.delete(uri, null, null)
+                        throw error
+                    }
+                } catch (error: Exception) {
+                    result.error("GALLERY_SAVE_FAILED", error.message, null)
                 }
             }
     }

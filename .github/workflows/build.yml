@@ -26,6 +26,10 @@ jobs:
           channel: stable
           cache: true
 
+      # Acepta las licencias del SDK/NDK que whisper.cpp necesita para compilar.
+      - name: Aceptar licencias Android SDK
+        run: yes | flutter doctor --android-licenses
+
       # Genera la carpeta android/ (no hace falta subirla al repositorio)
       - name: Crear proyecto Android
         run: |
@@ -48,6 +52,13 @@ jobs:
         run: |
           mkdir -p ~/.android
           cp .github/debug.keystore ~/.android/debug.keystore
+
+      # El modelo multilingüe Whisper Tiny se empaqueta dentro del APK.
+      - name: Incluir modelo Whisper Tiny
+        run: |
+          mkdir -p assets/whisper
+          curl -fL --retry 3 --retry-delay 2 -o assets/whisper/ggml-tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.bin
+          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  assets/whisper/ggml-tiny.bin" | sha256sum -c -
 
       - run: flutter pub get
 

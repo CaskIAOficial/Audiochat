@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
+import 'package:whisper_ggml/whisper_ggml.dart';
 import 'media_service.dart';
 
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
@@ -28,10 +29,37 @@ const _supabaseKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 const _buildNumber = int.fromEnvironment('BUILD_NUMBER', defaultValue: 0);
 const _releasesApi =
     'https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest';
+// Versión disponible en GitHub; null cuando el móvil ya está actualizado.
+final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
+// Motor Whisper local: Tiny va incluido en el APK y se copia al almacenamiento privado al iniciar.
+final WhisperController _whisperController = WhisperController();
+Future<void>? _whisperTinyPreparation;
+
+Future<void> _ensureWhisperTinyModel() {
+  final pending = _whisperTinyPreparation;
+  if (pending != null) return pending;
+  final preparation = () async {
+    final model = WhisperModel.tiny;
+    final modelPath = await _whisperController.getPath(model);
+    final modelFile = File(modelPath);
+    final asset = await rootBundle.load('assets/whisper/ggml-tiny.bin');
+    if (await modelFile.exists() && await modelFile.length() == asset.lengthInBytes) return;
+    await modelFile.parent.create(recursive: true);
+    await modelFile.writeAsBytes(
+      asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes),
+      flush: true,
+    );
+  }();
+  _whisperTinyPreparation = preparation;
+  return preparation.catchError((Object error) {
+    _whisperTinyPreparation = null;
+    throw error;
+  });
+}
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
@@ -682,9 +710,11 @@ Future<void> _updatePlaybackNotification() async {
       category: AndroidNotificationCategory.transport,
       ongoing: true, autoCancel: false, onlyAlertOnce: true, showWhen: false,
       actions: [
-        const AndroidNotificationAction('player_back', '−10 s'),
-        AndroidNotificationAction('player_toggle', playing ? 'Pausar' : 'Reproducir'),
-        const AndroidNotificationAction('player_forward', '+10 s'),
+        AndroidNotificationAction(
+          'player_toggle',
+          playing ? 'Pausar' : 'Reproducir',
+          showsUserInterface: true,
+        ),
       ],
     )),
   );
@@ -1367,6 +1397,8 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
     final latest =
         int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (latest <= _buildNumber) {
+      _availableUpdateVersion.value = null;
+      await prefs.remove('available_update_version');
       if (!silent) snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
       return;
     }
@@ -1376,6 +1408,9 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
       if (!silent) snack(context, 'Hay versión nueva pero aún no tiene APK');
       return;
     }
+    // Solo avisar cuando la release ya incluye el APK descargable.
+    _availableUpdateVersion.value = latest;
+    await prefs.setInt('available_update_version', latest);
     final url = apk.first['browser_download_url'] as String;
     final ok = await showDialog<bool>(
       context: context,
@@ -1453,8 +1488,23 @@ Future<bool> importBackup() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Extrae el modelo incluido en el APK en segundo plano; no requiere Internet.
+  unawaited(_ensureWhisperTinyModel().catchError((Object e) {
+    debugPrint('Audiochat: no se pudo preparar Whisper Tiny incluido: $e');
+  }));
   prefs = await SharedPreferences.getInstance();
-  // Persistencia global: sigue registrando la posición aunque el usuario salga del tema.
+  final savedUpdateVersion = prefs.getInt('available_update_version');
+  if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
+    _availableUpdateVersion.value = savedUpdateVersion;
+  } else {
+    _availableUpdateVersion.value = null;
+    await prefs.remove('available_update_version');
+  }
+  // Un proceso nuevo significa que la app se cerró por completo: no restaurar
+  // el último tema ni reanudar automáticamente el audio de la sesión anterior.
+  await _clearSavedPlayback();
+  await notifier.cancel(_playerNotificationId);
+  // Persistencia global: sigue registrando la posición mientras la app permanece viva.
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
     _sharedPlayerTick.value++;
@@ -1876,6 +1926,57 @@ class _MiniPlayerBar extends StatelessWidget {
     },
   );
 }
+
+// Indicador rojo parpadeante de actualización pendiente.
+class _BlinkingUpdateAlert extends StatefulWidget {
+  const _BlinkingUpdateAlert({super.key});
+  @override
+  State<_BlinkingUpdateAlert> createState() => _BlinkingUpdateAlertState();
+}
+
+class _BlinkingUpdateAlertState extends State<_BlinkingUpdateAlert>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+    lowerBound: 0.25,
+    upperBound: 1,
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _controller,
+    child: Container(
+      width: 21,
+      height: 21,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+      child: const Text('!', style: TextStyle(
+        color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15, height: 1,
+      )),
+    ),
+  );
+}
+
+Widget _updateAlertLeading(IconData icon) => ValueListenableBuilder<int?>(
+  valueListenable: _availableUpdateVersion,
+  builder: (context, version, _) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon),
+      if (version != null) ...[
+        const SizedBox(width: 7),
+        const _BlinkingUpdateAlert(),
+      ],
+    ],
+  ),
+);
 
 // ───────────────────────── Lista de temas ─────────────────────────
 
@@ -2532,7 +2633,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         actions: [
           IconButton(
             tooltip: 'Ajustes',
-            icon: const Icon(Icons.settings),
+            icon: ValueListenableBuilder<int?>(
+              valueListenable: _availableUpdateVersion,
+              builder: (context, version, _) => Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  const Icon(Icons.settings),
+                  if (version != null)
+                    const Positioned(right: -7, top: -7, child: _BlinkingUpdateAlert()),
+                ],
+              ),
+            ),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -2812,6 +2923,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _showChangelog() {
     const versions = <(String, List<String>)>[
+      ('v81 · En preparación', [
+        'Título de compilación: Audiochat v81: correcciones del reproductor, avisos de actualización y transcripción de audios.',
+        'Corregir el botón Pausar/Reproducir de la notificación de Android y dejar únicamente ese control; eliminar avanzar y retroceder 10 segundos.',
+        'Al cerrar completamente Audiochat y abrirlo de nuevo, entrar en la pantalla principal sin restaurar el chat ni reanudar el audio de la sesión anterior. Mantener el reproductor al pasar a segundo plano.',
+        'Mostrar una exclamación roja parpadeante junto al engranaje de Ajustes y junto a Buscar actualización mientras haya una nueva versión con APK disponible; retirar los avisos cuando la versión instalada esté al día.',
+        'Añadir transcripción de notas de voz con Whisper Tiny multilingüe incluido dentro del APK; extraerlo automáticamente al iniciar, sin descarga de modelo ni Internet. Mostrar el texto debajo del audio, permitir desplegarlo u ocultarlo y guardar la transcripción localmente para no repetir el reconocimiento.',
+        'Guardar automáticamente las fotos y vídeos recibidos también en la galería del móvil, en los álbumes Pictures/Audiochat y Movies/Audiochat, además de conservar la copia privada que usa la aplicación. Al actualizar, publicar también los archivos que ya estaban descargados localmente.'
+      ]),
       ('v80 · En preparación', [
         'Título de compilación: Audiochat v80: avisos al mover audios, emojis y reproductor.',
         'Mover audios entre temas y avisar al destinatario en el tema nuevo; retirar el aviso del tema anterior.',
@@ -3444,7 +3563,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           ListTile(
-            leading: const Icon(Icons.system_update),
+            leading: _updateAlertLeading(Icons.system_update),
             title: const Text('Buscar actualización'),
             subtitle: Text('Versión $_buildNumber'),
             onTap: () => checkUpdate(context),
@@ -5417,6 +5536,10 @@ class _BubbleState extends State<Bubble> {
   Duration dur = Duration.zero;
   double speed = prefs.getDouble('speed') ?? 1.0;
   double _dx = 0; // desplazamiento al deslizar para responder
+  String? _transcription;
+  bool _transcriptionExpanded = false;
+  bool _transcribing = false;
+  double _transcriptionProgress = 0;
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
@@ -5433,6 +5556,7 @@ class _BubbleState extends State<Bubble> {
     localTick.addListener(_tick);
     requestsNotifier.addListener(_tick);
     if (isAudio) {
+      _loadSavedTranscription();
       _bindSharedPlayer();
       if (prefs.getString(_savedPlaybackIdKey) == id &&
           prefs.getString(_savedPlaybackTopicKey) == widget.m['topic_id'] &&
@@ -5516,6 +5640,63 @@ class _BubbleState extends State<Bubble> {
     }
     // El reproductor es compartido y debe seguir vivo al salir del tema.
     super.dispose();
+  }
+
+  String get _transcriptionKey => 'audio_transcription_$id';
+
+  Future<void> _loadSavedTranscription() async {
+    final saved = prefs.getString(_transcriptionKey);
+    if (saved != null && saved.trim().isNotEmpty && mounted) {
+      setState(() => _transcription = saved);
+    }
+  }
+
+  Future<void> _transcribeAudio() async {
+    if (_transcribing || _transcription != null) {
+      if (_transcription != null) {
+        setState(() => _transcriptionExpanded = !_transcriptionExpanded);
+      }
+      return;
+    }
+    setState(() {
+      _transcribing = true;
+      _transcriptionProgress = 0;
+      _transcriptionExpanded = true;
+    });
+    try {
+      await _ensureWhisperTinyModel();
+      var file = await localFile(id);
+      if (!await file.exists()) {
+        final url = widget.m['audio_url'] as String?;
+        if (url == null || url.isEmpty) {
+          throw StateError('Este audio ya no está disponible en este móvil ni en el servidor.');
+        }
+        await _download(id, url);
+        file = await localFile(id);
+      }
+      if (!await file.exists()) {
+        throw StateError('No se pudo descargar el audio para transcribirlo.');
+      }
+      final result = await _whisperController.transcribe(
+        model: WhisperModel.tiny,
+        audioPath: file.path,
+        lang: 'es',
+        onProgress: (percent) {
+          if (mounted) setState(() => _transcriptionProgress = (percent / 100).clamp(0.0, 1.0));
+        },
+      );
+      final text = result?.transcription.text.trim() ?? '';
+      if (text.isEmpty) {
+        throw StateError('No se ha podido reconocer voz en este audio.');
+      }
+      await prefs.setString(_transcriptionKey, text);
+      if (mounted) setState(() => _transcription = text);
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo transcribir el audio: $e');
+      if (mounted) setState(() => _transcriptionExpanded = false);
+    } finally {
+      if (mounted) setState(() => _transcribing = false);
+    }
   }
 
   Future<void> _toggle() async {
@@ -5833,6 +6014,56 @@ class _BubbleState extends State<Bubble> {
                       child: Text('${m['body'] ?? ''}',
                           style: const TextStyle(fontSize: 16)),
                     ),
+                  if (isAudio && !expired) ...[
+                    SizedBox(
+                      width: audioW,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: _transcribing ? null : _transcribeAudio,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: _transcribing
+                              ? const SizedBox(
+                                  width: 14, height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : Icon(
+                                  _transcription == null
+                                      ? Icons.text_snippet
+                                      : (_transcriptionExpanded ? Icons.expand_less : Icons.expand_more),
+                                  size: 17,
+                                ),
+                          label: Text(
+                            _transcribing
+                                ? 'Preparando Tiny… ${(_transcriptionProgress * 100).round()}%'
+                                : _transcription == null
+                                    ? 'Transcribir'
+                                    : (_transcriptionExpanded ? 'Ocultar transcripción' : 'Ver transcripción'),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_transcription != null && _transcriptionExpanded)
+                      Container(
+                        width: audioW,
+                        alignment: Alignment.centerLeft,
+                        margin: const EdgeInsets.only(left: 4, bottom: 5),
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: SelectableText(
+                          _transcription!,
+                          style: const TextStyle(fontSize: 13, height: 1.35),
+                        ),
+                      ),
+                  ],
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
