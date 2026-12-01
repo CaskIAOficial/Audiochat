@@ -3792,7 +3792,7 @@ String quoteText(Map<String, dynamic> m) {
       return;
     }
     String? targetId;
-    await showDialog<void>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, refreshDialog) => AlertDialog(
@@ -3811,9 +3811,9 @@ String quoteText(Map<String, dynamic> m) {
             onChanged: (value) => refreshDialog(() => targetId = value),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancelar')),
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancelar')),
             FilledButton(
-              onPressed: targetId == null ? null : () => Navigator.pop(dialogContext),
+              onPressed: targetId == null ? null : () => Navigator.pop(dialogContext, true),
               child: const Text('Mover'),
             ),
           ],
@@ -3821,7 +3821,7 @@ String quoteText(Map<String, dynamic> m) {
       ),
     );
     final destination = targetId;
-    if (destination == null) return;
+    if (confirmed != true || destination == null) return;
     final messageIds = chosen.where((m) => m['_media'] != true)
         .map((m) => m['id'] as String).toList();
     final mediaIds = chosen.where((m) => m['_media'] == true)
