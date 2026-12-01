@@ -5632,7 +5632,7 @@ class _BubbleState extends State<Bubble> {
                     children: [
                       Text(
                         isAudio
-                            ? '${fmt(dur.inSeconds)} · $sizeLabel · $time'
+                            ? '${fmt(pos.inSeconds)} / ${fmt(dur.inSeconds)} · $sizeLabel · $time'
                             : '$sizeLabel · $time',
                         style: const TextStyle(fontSize: 11, color: Colors.white60),
                       ),
