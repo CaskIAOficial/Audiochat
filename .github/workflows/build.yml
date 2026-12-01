@@ -77,6 +77,19 @@ jobs:
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
+      # Impide publicar un APK que Android no pueda instalar sobre la v80.
+      - name: Verificar firma compatible con v80
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          SIGNATURE="$("$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2; exit}' | tr -d ':')"
+          EXPECTED="a10e4506b1295d288bf13a57aa9e271ea9c43e7e3d610a8398ed3520ee5790c3"
+          echo "Firma APK: $SIGNATURE"
+          if [ "$SIGNATURE" != "$EXPECTED" ]; then
+            echo "::error::El certificado no coincide con Audiochat v80; se cancela la publicación."
+            exit 1
+          fi
+
       - name: Guardar APK como artefacto
         uses: actions/upload-artifact@v4
         with:
