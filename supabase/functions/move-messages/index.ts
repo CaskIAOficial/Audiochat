@@ -37,7 +37,7 @@ Deno.serve(async (req) => {
       auth: { persistSession: false },
     });
     const bearer = req.headers.get("Authorization") ?? "";
-    const accessToken = bearer.replace(/^Bearer\\s+/i, "");
+    const accessToken = bearer.replace(/^Bearer\s+/i, "");
     const body = await req.json();
     const room = String(body.room ?? "").trim().toLowerCase();
     const deviceId = String(body.device_id ?? "");
