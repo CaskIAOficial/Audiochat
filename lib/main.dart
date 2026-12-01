@@ -35,8 +35,22 @@ const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
-// Motor Whisper local: el modelo Tiny se descarga una vez por móvil y se ejecuta sin nube.
+// Motor Whisper local: Tiny va incluido en el APK y se copia al almacenamiento privado al iniciar.
 final WhisperController _whisperController = WhisperController();
+Future<void>? _whisperTinyPreparation;
+
+Future<void> _ensureWhisperTinyModel() => _whisperTinyPreparation ??= () async {
+  final model = WhisperModel.tiny;
+  final modelPath = await _whisperController.getPath(model);
+  final modelFile = File(modelPath);
+  final asset = await rootBundle.load('assets/whisper/ggml-tiny.bin');
+  if (await modelFile.exists() && await modelFile.length() == asset.lengthInBytes) return;
+  await modelFile.parent.create(recursive: true);
+  await modelFile.writeAsBytes(
+    asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes),
+    flush: true,
+  );
+}();
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
@@ -1465,6 +1479,10 @@ Future<bool> importBackup() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Extrae el modelo incluido en el APK en segundo plano; no requiere Internet.
+  unawaited(_ensureWhisperTinyModel().catchError((Object e) {
+    debugPrint('Audiochat: no se pudo preparar Whisper Tiny incluido: $e');
+  }));
   prefs = await SharedPreferences.getInstance();
   final savedUpdateVersion = prefs.getInt('available_update_version');
   if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
@@ -5637,6 +5655,7 @@ class _BubbleState extends State<Bubble> {
       _transcriptionExpanded = true;
     });
     try {
+      await _ensureWhisperTinyModel();
       var file = await localFile(id);
       if (!await file.exists()) {
         final url = widget.m['audio_url'] as String?;
