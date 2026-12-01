@@ -13,9 +13,16 @@ create table if not exists public.media_rooms (
 create table if not exists public.media_devices (
   room_hash text not null references public.media_rooms(room_hash) on delete cascade,
   device_id text not null check (length(device_id) between 1 and 200),
+  auth_user_id uuid,
+  participant_name text,
   last_seen_at timestamptz not null default now(),
   primary key (room_hash, device_id)
 );
+alter table public.media_devices add column if not exists auth_user_id uuid;
+alter table public.media_devices add column if not exists participant_name text;
+drop index if exists public.media_devices_room_name_uidx;
+create unique index if not exists media_devices_room_user_uidx
+  on public.media_devices (room_hash, auth_user_id) where auth_user_id is not null;
 create table if not exists public.media_items (
   id uuid primary key,
   room_hash text not null references public.media_rooms(room_hash) on delete cascade,
