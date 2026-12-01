@@ -141,6 +141,7 @@ BoxDecoration chatBgDecoration(String topicId) {
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
 const _notificationSettingsChannel = MethodChannel('audiochat/notification_settings');
+const _deviceIdentityChannel = MethodChannel('audiochat/device_identity');
 const _notificationToneChannels = <String, (String, String)>{
   'normal': ('mensajes', 'Mensajes normales'), 'buzz': ('audiochat_buzzer_v4', 'Zumbador'),
   'topic_important': ('audiochat_topic_important_v4', 'Importante'), 'important': ('audiochat_important_v4', 'MUY IMPORTANTE'),
@@ -309,6 +310,7 @@ Future<void> _registerDeviceToken(String token) async {
       body: {
         'room': room,
         'device_id': deviceId,
+        'participant_name': myName,
         'token': token,
         'platform': 'android',
       },
@@ -799,6 +801,113 @@ Future<void> loadLocalIds() async {
   localTick.value++;
 }
 
+/// Copia local del historial para que la limpieza remota no haga desaparecer
+/// mensajes de este móvil. La desinstalación elimina esta copia privada; al
+/// reinstalar se reconstruye todo lo que aún siga en la nube.
+final Map<String, Map<String, dynamic>> _cachedRoomMessages = {};
+String? _cachedRoomCode;
+
+Future<File> _messageCacheFile(String roomCode) async {
+  final base = await getApplicationDocumentsDirectory();
+  final key = base64Url.encode(utf8.encode(roomCode));
+  return File('${base.path}/audiochat_messages_$key.json');
+}
+
+Future<void> loadMessageCache(String roomCode) async {
+  _cachedRoomCode = roomCode;
+  _cachedRoomMessages.clear();
+  if (roomCode.isEmpty) return;
+  try {
+    final file = await _messageCacheFile(roomCode);
+    if (!await file.exists()) return;
+    final decoded = jsonDecode(await file.readAsString());
+    if (decoded is List) {
+      for (final item in decoded) {
+        if (item is Map && item['id'] != null) {
+          _cachedRoomMessages['${item['id']}'] = Map<String, dynamic>.from(item);
+        }
+      }
+    }
+  } catch (e) {
+    debugPrint('Audiochat: no se pudo leer la copia local del historial: $e');
+  }
+}
+
+List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) {
+  final merged = <String, Map<String, dynamic>>{};
+  for (final row in remote) {
+    final copy = Map<String, dynamic>.from(row)..remove('_local_cache_only');
+    merged['${row['id']}'] = copy;
+    _cachedRoomMessages['${row['id']}'] = copy;
+  }
+  for (final entry in _cachedRoomMessages.entries) {
+    merged.putIfAbsent(entry.key, () =>
+        Map<String, dynamic>.from(entry.value)..['_local_cache_only'] = true);
+  }
+  return sorted(merged.values.toList());
+}
+
+Future<void> persistMessageCache(List<Map<String, dynamic>> rows) async {
+  if (room.isEmpty || _cachedRoomCode != room) return;
+  try {
+    for (final row in rows) {
+      if (row['_local_cache_only'] == true) continue;
+      final copy = Map<String, dynamic>.from(row)..remove('_local_cache_only');
+      _cachedRoomMessages['${row['id']}'] = copy;
+    }
+    final file = await _messageCacheFile(room);
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(jsonEncode(_cachedRoomMessages.values.toList()), flush: true);
+    if (await file.exists()) await file.delete();
+    await temp.rename(file.path);
+  } catch (e) {
+    debugPrint('Audiochat: no se pudo guardar la copia local del historial: $e');
+  }
+}
+
+Future<void> removeCachedMessages(Iterable<String> ids) async {
+  for (final id in ids) {
+    _cachedRoomMessages.remove(id);
+  }
+  if (_cachedRoomCode == room) {
+    try {
+      final file = await _messageCacheFile(room);
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(jsonEncode(_cachedRoomMessages.values.toList()), flush: true);
+      if (await file.exists()) await file.delete();
+      await temp.rename(file.path);
+    } catch (_) {}
+  }
+}
+
+/// Confirma al servidor que este dispositivo ya conserva el mensaje. La
+/// limpieza remota exige confirmación de los dos móviles antes de borrar.
+Future<void> ackDownloadedMessages(Iterable<Map<String, dynamic>> rows) async {
+  final ready = <Map<String, dynamic>>[];
+  for (final row in rows) {
+    final id = row['id']?.toString() ?? '';
+    if (id.isEmpty) continue;
+    if (row['kind'] == 'text') {
+      ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
+    } else if (row['kind'] == 'audio' && localIds.contains(id)) {
+      try {
+        final file = await localFile(id);
+        if (await file.exists() && await file.length() > 0) {
+          ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
+        }
+      } catch (_) {}
+    }
+  }
+  if (ready.isEmpty) return;
+  try {
+    await sb.from('message_download_acks').upsert(
+      ready, onConflict: 'message_id,device_id',
+    );
+  } catch (e) {
+    debugPrint('Audiochat: confirmación de descarga pendiente: $e');
+  }
+}
+
 Future<void> saveLocalCopy(String id, File src) async {
   final dst = await localFile(id);
   await src.copy(dst.path);
@@ -861,6 +970,7 @@ Future<void> _download(String id, String url) async {
     await part.rename(dst.path);
     localIds.add(id);
     localTick.value++;
+    await ackDownloadedMessages([{'id': id, 'kind': 'audio'}]);
   } finally {
     client.close();
   }
@@ -1491,6 +1601,17 @@ Future<void> main() async {
   // Whisper Tiny se prepara bajo demanda al pulsar «Transcribir».
   // No se carga el modelo de 75 MB durante el arranque de la aplicación.
   prefs = await SharedPreferences.getInstance();
+  // ANDROID_ID permanece estable tras desinstalar y reinstalar la app. En
+  // instalaciones ya existentes se conserva el identificador actual.
+  if (!prefs.containsKey('device')) {
+    try {
+      final stableId = await _deviceIdentityChannel.invokeMethod<String>('getStableDeviceId');
+      if (stableId != null && stableId.isNotEmpty) await prefs.setString('device', stableId);
+    } catch (e) {
+      debugPrint('Audiochat: identidad estable Android no disponible: $e');
+    }
+  }
+  await loadMessageCache(room);
   final savedUpdateVersion = prefs.getInt('available_update_version');
   if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
     _availableUpdateVersion.value = savedUpdateVersion;
@@ -1815,6 +1936,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     await prefs.setString('room', code);
     await prefs.setString('name', name);
+    await loadMessageCache(code);
     unawaited(registerCurrentDeviceForPush());
     widget.onDone();
   }
@@ -2013,6 +2135,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? cleanTimer;
   Timer? _mediaSyncTimer;
   bool _mediaSyncRunning = false;
+  bool _initialMediaRestoreStarted = false;
+  bool restoringCloud = false;
+  int restoreTotal = 0;
+  int restoreDone = 0;
   final _promptedReq = <String>{}; // peticiones ya mostradas en esta sesión
   final _fulfilling = <String>{};
   bool _reqBusy = false;
@@ -2347,7 +2473,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _onMessages(List<Map<String, dynamic>> raw) {
     if (!mounted) return;
-    final data = sorted(raw);
+    final data = mergeMessageCache(raw);
+    unawaited(() async {
+      await persistMessageCache(data);
+      await ackDownloadedMessages(raw);
+    }());
     if (!firstLoad) {
       final newByTopic = <String, int>{};
       for (final m in data.where((m) =>
@@ -2426,49 +2556,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _syncAllMedia() async {
     if (_mediaSyncRunning || room.isEmpty || topics.isEmpty) return;
+    final isInitialRestore = !_initialMediaRestoreStarted;
+    _initialMediaRestoreStarted = true;
     _mediaSyncRunning = true;
+    if (isInitialRestore && mounted) {
+      setState(() {
+        restoringCloud = true;
+        restoreDone = 0;
+        restoreTotal = 0;
+      });
+    }
     try {
+      final allItems = <Map<String, dynamic>>[];
+      final allEvents = <Map<String, dynamic>>[];
+      final seenKey = 'media_events_seen_$room';
+      final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
+
+      // Primero se obtiene el inventario completo; después se descargan los
+      // archivos, para que la barra de progreso tenga un total real.
       for (final topic in topics) {
         if (!mounted) break;
         try {
           final result = await mediaService.list(room, deviceId, '${topic['id']}');
           mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
           mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
-          final events = ((result['events'] as List?) ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map));
-          final seenKey = 'media_events_seen_$room';
-          final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
-          for (final event in events) {
-            final eventId = '${event['id']}';
-            if (!seen.add(eventId)) continue;
-            if (event['event_type'] == 'storage_warning') {
-              toast('Aviso: el almacenamiento de fotos y vídeos se acerca al 90 %.');
-            } else if (event['event_type'] == 'cleanup_completed' ||
-                event['event_type'] == 'manual_cleanup_completed') {
-              toast('Limpieza multimedia realizada. Las copias del móvil siguen guardadas.');
-            } else if (event['event_type'] == 'uploads_paused') {
-              toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
-            }
-          }
-          await prefs.setStringList(seenKey, seen.toList().length > 200
-              ? seen.toList().sublist(seen.length - 200) : seen.toList());
-          final items = ((result['items'] as List?) ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map));
-          for (final item in items) {
-            try {
-              await mediaService.downloadAndAcknowledge(
-                item: item, room: room, deviceId: deviceId,
-              );
-            } catch (e) {
-              debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
-            }
-          }
+          allItems.addAll(((result['items'] as List?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map)));
+          allEvents.addAll(((result['events'] as List?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map)));
         } catch (e) {
-          debugPrint('Audiochat multimedia: sincronización pendiente: $e');
+          debugPrint('Audiochat multimedia: inventario pendiente: $e');
         }
       }
+      if (isInitialRestore && mounted) {
+        setState(() => restoreTotal = allItems.length);
+      }
+      for (final item in allItems) {
+        try {
+          await mediaService.downloadAndAcknowledge(
+            item: item, room: room, deviceId: deviceId,
+          );
+        } catch (e) {
+          debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
+        } finally {
+          if (isInitialRestore && mounted) setState(() => restoreDone++);
+        }
+      }
+      for (final event in allEvents) {
+        final eventId = '${event['id']}';
+        if (!seen.add(eventId)) continue;
+        if (event['event_type'] == 'storage_warning') {
+          toast('Aviso: el almacenamiento multimedia se acerca al 90 %.');
+        } else if (event['event_type'] == 'cleanup_completed' ||
+            event['event_type'] == 'manual_cleanup_completed') {
+          toast('Limpieza multimedia realizada. Las copias locales se conservan.');
+        } else if (event['event_type'] == 'uploads_paused') {
+          toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
+        }
+      }
+      final recent = seen.toList();
+      await prefs.setStringList(seenKey,
+          recent.length > 200 ? recent.sublist(recent.length - 200) : recent);
     } finally {
       _mediaSyncRunning = false;
+      if (isInitialRestore && mounted) setState(() => restoringCloud = false);
     }
   }
 
@@ -2665,6 +2816,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body: Column(
         children: [
           _MiniPlayerBar(topics: topics),
+          if (restoringCloud)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LinearProgressIndicator(
+                    value: restoreTotal == 0 ? null : (restoreDone / restoreTotal).clamp(0.0, 1.0),
+                    minHeight: 5,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    restoreTotal == 0
+                        ? 'Reconstruyendo el historial multimedia desde la nube…'
+                        : 'Restaurando fotos, vídeos y documentos: $restoreDone de $restoreTotal',
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
           Expanded(child: topics.isEmpty
           ? const Center(
               child: Padding(
@@ -2872,7 +3044,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            '$when · los audios se borran del servidor a los ${widget.retention} días',
+            'Limpieza remota automática: a los 20 días y al alcanzar el 90 % se eliminan primero los datos más antiguos. Se protege siempre el 40 % más reciente. Solo se borran copias de la nube; nunca los archivos locales ni el historial guardado en este móvil.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -2913,7 +3085,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Limpieza automática al 90 % · solo se eliminan copias de la nube; las del móvil se conservan.',
+                    'Al 90 % se limpia aproximadamente el 50 % más antiguo, protegiendo siempre el 40 % más reciente. Las copias locales nunca se borran.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
@@ -4450,7 +4622,8 @@ String quoteText(Map<String, dynamic> m) {
   Future<void> _doDelete(List<Map<String, dynamic>> list) async {
     try {
       await deleteMessages(list);
-      final ids = list.map((m) => m['id']).toSet();
+      final ids = list.map((m) => m['id'] as String).toSet();
+      await removeCachedMessages(ids);
       if (mounted) {
         setState(() {
           msgs.removeWhere((m) => ids.contains(m['id']));
