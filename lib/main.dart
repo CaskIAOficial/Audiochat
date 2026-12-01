@@ -4493,7 +4493,7 @@ String quoteText(Map<String, dynamic> m) {
       Row(children: [
         const Expanded(child: Text('EMOJIS', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white70))),
         IconButton(tooltip: 'Volver al teclado', onPressed: () { setState(() => _emojiPanelOpen = false); _textFocus.requestFocus(); }, icon: const Icon(Icons.keyboard_alt_outlined)),
-        IconButton(tooltip: 'Cerrar emojis', onPressed: () => setState(() => _emojiPanelOpen = false), icon: const Icon(Icons.close)),
+        IconButton(tooltip: 'Cerrar emojis y volver al teclado', onPressed: () { setState(() => _emojiPanelOpen = false); _textFocus.requestFocus(); }, icon: const Icon(Icons.close)),
       ]),
       Expanded(child: GridView.builder(
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 8, mainAxisSpacing: 2, crossAxisSpacing: 2),
