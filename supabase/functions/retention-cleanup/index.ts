@@ -127,15 +127,12 @@ async function cleanRoom(room: string, quotaBytes: number) {
 
   // Al alcanzar el 90 %, intentar liberar el 50 % del volumen actual,
   // sin tocar nunca los mensajes que forman el 40 % más reciente.
-  const remaining = total - freed;
-  if (remaining >= quotaBytes * 0.9) {
-    const target = Math.ceil(remaining * 0.5);
-    let freedByQuota = 0;
+  if (total >= quotaBytes * 0.9) {
+    const target = Math.ceil(total * 0.5);
     for (const row of eligible) {
+      if (freed >= target) break;
       if (removedIds.has(row.id)) continue;
-      if (freedByQuota >= target) break;
       await runDelete(row);
-      if (removedIds.has(row.id)) freedByQuota += sizeOf(row);
     }
   }
 
