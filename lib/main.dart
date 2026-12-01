@@ -4308,6 +4308,64 @@ String quoteText(Map<String, dynamic> m) {
     );
   }
 
+  void _showEmojiPicker() {
+    const emojis = [
+      '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😍','🥰',
+      '😘','😎','🤔','🙄','😴','😭','😡','🥳','🤗','🤝','👏','👍',
+      '👎','❤️','🧡','💛','💚','💙','💜','🖤','💔','🔥','✨','🎉',
+      '💯','🙏','👌','🤌','💪','👀','🐱','🐶','🍕','☕','⚽','🏍️',
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kBarDark,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Expanded(child: Text('Emojis', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
+                  IconButton(onPressed: () => Navigator.pop(sheetContext), icon: const Icon(Icons.close)),
+                ],
+              ),
+              SizedBox(
+                height: 230,
+                child: GridView.builder(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 8, mainAxisSpacing: 4, crossAxisSpacing: 4,
+                  ),
+                  itemCount: emojis.length,
+                  itemBuilder: (_, index) => InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      final value = emojis[index];
+                      final current = textC.value;
+                      final selection = current.selection;
+                      final start = selection.isValid ? selection.start : current.text.length;
+                      final end = selection.isValid ? selection.end : current.text.length;
+                      final updated = current.text.replaceRange(start, end, value);
+                      textC.value = TextEditingValue(
+                        text: updated,
+                        selection: TextSelection.collapsed(offset: start + value.length),
+                      );
+                      setState(() {});
+                      Navigator.pop(sheetContext);
+                      FocusScope.of(context).requestFocus(FocusNode());
+                    },
+                    child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _inputBar() {
     return SafeArea(
       child: Padding(
@@ -4386,6 +4444,11 @@ String quoteText(Map<String, dynamic> m) {
                       PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.video_library), title: Text('Elegir vídeo'))),
                       PopupMenuItem(value: 'document', child: ListTile(leading: Icon(Icons.insert_drive_file), title: Text('Enviar documento'))),
                     ],
+                  ),
+                  IconButton(
+                    tooltip: 'Insertar emoji',
+                    onPressed: _showEmojiPicker,
+                    icon: const Icon(Icons.emoji_emotions_outlined),
                   ),
                   Expanded(
                     child: TextField(
@@ -5250,18 +5313,36 @@ class _BubbleState extends State<Bubble> {
                         ),
                       ),
                     ),
+                  if (unheard)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(left: 2, bottom: 5),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withValues(alpha: 0.18),
+                          border: Border.all(color: Colors.redAccent, width: 1.4),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.mark_email_unread, color: Colors.redAccent, size: 15),
+                            SizedBox(width: 5),
+                            Text('NO ESCUCHADO', style: TextStyle(
+                              color: Colors.redAccent, fontSize: 11,
+                              fontWeight: FontWeight.w900, letterSpacing: 0.6,
+                            )),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (expired)
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: screenW * 0.68),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (unheard)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 2),
-                              child: Icon(Icons.error,
-                                  color: Colors.redAccent, size: 20),
-                            ),
                           IconButton(
                             onPressed: waitingReq ? null : widget.onRequest,
                             icon: Icon(waitingReq
@@ -5291,12 +5372,6 @@ class _BubbleState extends State<Bubble> {
                       width: audioW,
                       child: Row(
                         children: [
-                          if (unheard)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 2),
-                              child: Icon(Icons.error,
-                                  color: Colors.redAccent, size: 20),
-                            ),
                           IconButton(
                             onPressed: _toggle,
                             color: blinkNow
