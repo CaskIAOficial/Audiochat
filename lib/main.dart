@@ -814,6 +814,19 @@ bool _restoreMediaCapped = false;
 DateTime? _messageRestoreCutoff;
 DateTime? _mediaRestoreCutoff;
 Set<String> _restoredMediaIds = <String>{};
+final ValueNotifier<Map<String, int>> _messageRestoreProgress =
+    ValueNotifier<Map<String, int>>({'done': 0, 'total': 0, 'failed': 0});
+final Set<String> _initialRestoreAudioPending = <String>{};
+
+void _markInitialRestoreAudio(String id, bool success) {
+  if (!_initialRestoreAudioPending.remove(id)) return;
+  final current = _messageRestoreProgress.value;
+  _messageRestoreProgress.value = {
+    'done': (current['done'] ?? 0) + 1,
+    'total': current['total'] ?? 0,
+    'failed': (current['failed'] ?? 0) + (success ? 0 : 1),
+  };
+}
 
 List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
   List<Map<String, dynamic>> rows,
@@ -1064,6 +1077,7 @@ Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
   final part = File('${dst.path}.part');
   final client = HttpClient();
+  var success = false;
   try {
     final req = await client.getUrl(Uri.parse(url));
     final res = await req.close();
@@ -1076,8 +1090,10 @@ Future<void> _download(String id, String url) async {
     localIds.add(id);
     localTick.value++;
     await ackDownloadedMessages([{'id': id, 'kind': 'audio'}]);
+    success = true;
   } finally {
     client.close();
+    _markInitialRestoreAudio(id, success);
   }
 }
 
@@ -2681,7 +2697,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _onMessages(List<Map<String, dynamic>> raw) {
     if (!mounted) return;
+    final initialRestore = firstLoad && _restoreMessagesCapped;
     final data = mergeMessageCache(raw);
+    if (initialRestore) {
+      final selected = data.where((m) =>
+          m['_local_cache_only'] != true &&
+          (m['kind'] == 'text' || m['kind'] == 'audio')).toList();
+      final textDone = selected.where((m) => m['kind'] == 'text').length;
+      final audioRows = selected.where((m) => m['kind'] == 'audio').toList();
+      final alreadyLocal = audioRows.where((m) => localIds.contains(m['id'])).length;
+      _initialRestoreAudioPending
+        ..clear()
+        ..addAll(audioRows
+            .where((m) => !localIds.contains(m['id']))
+            .map((m) => m['id'].toString()));
+      _messageRestoreProgress.value = {
+        'done': textDone + alreadyLocal,
+        'total': selected.length,
+        'failed': 0,
+      };
+    }
     unawaited(() async {
       final cached = await persistMessageCache(data);
       if (cached) {
@@ -3045,6 +3080,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body: Column(
         children: [
           _MiniPlayerBar(topics: topics),
+          ValueListenableBuilder<Map<String, int>>(
+            valueListenable: _messageRestoreProgress,
+            builder: (context, progress, _) {
+              final total = progress['total'] ?? 0;
+              final done = progress['done'] ?? 0;
+              final failed = progress['failed'] ?? 0;
+              if (total == 0 || (done >= total && failed == 0)) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LinearProgressIndicator(
+                      value: total == 0 ? null : (done / total).clamp(0.0, 1.0),
+                      minHeight: 5,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      failed > 0
+                          ? 'Restaurando mensajes y audios: $done de $total · $failed pendientes'
+                          : 'Restaurando mensajes y audios: $done de $total',
+                      style: const TextStyle(fontSize: 11, color: Colors.white70),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
           if (restoringCloud)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
