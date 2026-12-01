@@ -166,7 +166,7 @@ async function cleanupOldest(requiredBytes?: number) {
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
   for (const item of [...allItems].reverse()) {
-    if (protectedBytes >= before * 0.4) break;
+    if (protectedBytes >= before * 0.3) break;
     protectedIds.add(item.id);
     protectedBytes += Number(item.size_bytes || 0);
   }
