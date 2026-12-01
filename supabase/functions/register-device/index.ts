@@ -74,6 +74,10 @@ Deno.serve(async (req) => {
     }
 
     if (action === "claim") {
+      // Si recupera la cuenta en otro móvil, deja de enviar avisos al móvil antiguo.
+      const { error: staleTokensError } = await admin.from("push_tokens")
+        .delete().eq("room", room).eq("user_id", userId).neq("device_id", device_id);
+      if (staleTokensError) throw staleTokensError;
       return Response.json({ claimed: true }, { headers: corsHeaders });
     }
 
