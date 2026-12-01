@@ -6055,7 +6055,7 @@ class _BubbleState extends State<Bubble> {
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
-  bool get mine => widget.isMineMessage(m);
+  bool get mine => isMineMessage(widget.m);
 
   void _tick() {
     if (mounted) setState(() {});
