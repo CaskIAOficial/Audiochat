@@ -73,7 +73,7 @@ create index if not exists media_download_acks_room_device_idx
 create table if not exists public.media_config (
   id boolean primary key default true check (id),
   quota_bytes bigint not null default 1073741824,
-  warning_threshold numeric not null default 0.80,
+  warning_threshold numeric not null default 0.90,
   cleanup_threshold numeric not null default 0.90,
   cleanup_target numeric not null default 0.50,
   uploads_paused boolean not null default false,
@@ -85,6 +85,8 @@ create table if not exists public.media_config (
 );
 alter table public.media_config add column if not exists cron_token_hash text;
 alter table public.media_config add column if not exists minimum_keep_fraction numeric not null default 0.40;
+alter table public.media_config alter column warning_threshold set default 0.90;
+update public.media_config set warning_threshold = 0.90 where id = true;
 alter table public.media_config alter column minimum_keep_fraction set default 0.40;
 update public.media_config set minimum_keep_fraction = 0.40 where id = true;
 alter table public.media_devices add column if not exists participant_name text;
