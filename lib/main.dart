@@ -806,6 +806,26 @@ Future<void> loadLocalIds() async {
 /// reinstalar se reconstruye todo lo que aún siga en la nube.
 final Map<String, Map<String, dynamic>> _cachedRoomMessages = {};
 String? _cachedRoomCode;
+bool _restoreMessagesCapped = false;
+bool _restoreMediaCapped = false;
+
+List<Map<String, dynamic>> _latestTwentyPercentPerKind(
+  List<Map<String, dynamic>> rows,
+) {
+  final groups = <String, List<Map<String, dynamic>>>{};
+  for (final row in rows) {
+    final kind = '${row['kind'] ?? 'unknown'}';
+    groups.putIfAbsent(kind, () => <Map<String, dynamic>>[]).add(row);
+  }
+  final selected = <Map<String, dynamic>>[];
+  for (final group in groups.values) {
+    group.sort((a, b) => DateTime.parse('${b['created_at']}')
+        .compareTo(DateTime.parse('${a['created_at']}')));
+    final count = (group.length * 0.20).ceil();
+    selected.addAll(group.take(count));
+  }
+  return selected;
+}
 
 Future<File> _messageCacheFile(String roomCode) async {
   final base = await getApplicationDocumentsDirectory();
@@ -816,6 +836,8 @@ Future<File> _messageCacheFile(String roomCode) async {
 Future<void> loadMessageCache(String roomCode) async {
   _cachedRoomCode = roomCode;
   _cachedRoomMessages.clear();
+  _restoreMessagesCapped = !prefs.getBool('cloud_messages_restore_done_$roomCode')!;
+  _restoreMediaCapped = !prefs.getBool('cloud_media_restore_done_$roomCode')!;
   if (roomCode.isEmpty) return;
   try {
     final file = await _messageCacheFile(roomCode);
@@ -835,7 +857,10 @@ Future<void> loadMessageCache(String roomCode) async {
 
 List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) {
   final merged = <String, Map<String, dynamic>>{};
-  for (final row in remote) {
+  final restoreRows = _restoreMessagesCapped
+      ? _latestTwentyPercentPerKind(remote)
+      : remote;
+  for (final row in restoreRows) {
     final copy = Map<String, dynamic>.from(row)..remove('_local_cache_only');
     merged['${row['id']}'] = copy;
     _cachedRoomMessages['${row['id']}'] = copy;
@@ -2478,7 +2503,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final data = mergeMessageCache(raw);
     unawaited(() async {
       final cached = await persistMessageCache(data);
-      if (cached) await ackDownloadedMessages(raw);
+      if (cached) {
+        await ackDownloadedMessages(_restoreMessagesCapped
+            ? _latestTwentyPercentPerKind(raw) : raw);
+        if (_restoreMessagesCapped) {
+          _restoreMessagesCapped = false;
+          await prefs.setBool('cloud_messages_restore_done_$room', true);
+        }
+      }
     }());
     if (!firstLoad) {
       final newByTopic = <String, int>{};
@@ -2550,7 +2582,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (wasFirst) Future.microtask(_remindImportant);
     setState(() => messages = data);
     for (final m in data) {
-      enqueueDownload(m); // guarda el audio en el móvil
+      if (m['kind'] == 'audio' && m['audio_url'] != null) {
+        enqueueDownload(m); // solo descarga el conjunto restaurado (20 % por tipo)
+      }
     }
     _maybeCleanup();
     _processRequests();
@@ -2590,15 +2624,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           debugPrint('Audiochat multimedia: inventario pendiente: $e');
         }
       }
+      final restoreItems = _restoreMediaCapped
+          ? _latestTwentyPercentPerKind(allItems)
+          : allItems;
       if (isInitialRestore && mounted) {
-        setState(() => restoreTotal = allItems.length);
+        setState(() => restoreTotal = restoreItems.length);
       }
-      for (final item in allItems) {
+      var allRestoreDownloadsSucceeded = true;
+      for (final item in restoreItems) {
         try {
           await mediaService.downloadAndAcknowledge(
             item: item, room: room, deviceId: deviceId,
           );
         } catch (e) {
+          allRestoreDownloadsSucceeded = false;
           debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
         } finally {
           if (isInitialRestore && mounted) setState(() => restoreDone++);
@@ -2615,6 +2654,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         } else if (event['event_type'] == 'uploads_paused') {
           toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
         }
+      }
+      if (_restoreMediaCapped && allRestoreDownloadsSucceeded) {
+        _restoreMediaCapped = false;
+        await prefs.setBool('cloud_media_restore_done_$room', true);
       }
       final recent = seen.toList();
       await prefs.setStringList(seenKey,
@@ -3040,7 +3083,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            'Limpieza remota automática: a los 20 días y al alcanzar el 90 % se eliminan primero los datos más antiguos. Se protege siempre el 40 % más reciente. Solo se borran copias de la nube; nunca los archivos locales ni el historial guardado en este móvil.',
+            'Limpieza remota automática: a los 20 días y al alcanzar el 90 % se eliminan primero los datos más antiguos. Se protege siempre el 30 % más reciente. Solo se borran copias de la nube; nunca los archivos locales ni el historial guardado en este móvil.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -3081,7 +3124,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Al 90 % se limpia aproximadamente el 50 % más antiguo, protegiendo siempre el 40 % más reciente. Las copias locales nunca se borran.',
+                    'Al 90 % se limpia aproximadamente el 50 % más antiguo, protegiendo siempre el 30 % más reciente. Las copias locales nunca se borran.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
