@@ -661,6 +661,45 @@ void markUnheard(Iterable<String> ids) {
   prefs.setString('receipts', jsonEncode(_receipts.map((k, v) => MapEntry(k, v.toList()))));
 }
 
+Future<void> _updatePlaybackNotification() async {
+  if (_sharedPlayingMessageId == null) {
+    await notifier.cancel(_playerNotificationId);
+    _sharedPlayerTick.value++;
+    return;
+  }
+  final playing = _sharedChatAudioPlayer.state == PlayerState.playing;
+  await notifier.show(_playerNotificationId, 'Audiochat · Reproductor',
+    playing ? 'Reproduciendo audio' : 'Audio pausado',
+    NotificationDetails(android: AndroidNotificationDetails(
+      'audiochat_player', 'Reproductor de audio',
+      channelDescription: 'Controles del audio en reproducción',
+      importance: Importance.low, priority: Priority.low,
+      category: AndroidNotificationCategory.transport,
+      ongoing: true, autoCancel: false, onlyAlertOnce: true, showWhen: false,
+      actions: [
+        const AndroidNotificationAction('player_back', '−10 s'),
+        AndroidNotificationAction('player_toggle', playing ? 'Pausar' : 'Reproducir'),
+        const AndroidNotificationAction('player_forward', '+10 s'),
+      ],
+    )),
+  );
+  _sharedPlayerTick.value++;
+}
+
+Future<void> _handlePlayerNotificationAction(String actionId) async {
+  final player = _sharedChatAudioPlayer;
+  if (actionId == 'player_toggle') {
+    if (player.state == PlayerState.playing) { await player.pause(); }
+    else if (_sharedPlayingMessageId != null) { await player.resume(); }
+    await _saveSharedPlaybackPosition(force: true);
+  } else if (actionId == 'player_back' || actionId == 'player_forward') {
+    final current = await player.getCurrentPosition() ?? Duration.zero;
+    final next = actionId == 'player_back' ? current - const Duration(seconds: 10) : current + const Duration(seconds: 10);
+    await player.seek(next < Duration.zero ? Duration.zero : next);
+  }
+  await _updatePlaybackNotification();
+}
+
 Future<void> _saveSharedPlaybackPosition({
   Duration? position,
   bool force = false,
@@ -1452,6 +1491,10 @@ Future<void> main() async {
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
     ),
     onDidReceiveNotificationResponse: (response) {
+      if (response.actionId?.startsWith('player_') == true) {
+        unawaited(_handlePlayerNotificationAction(response.actionId!));
+        return;
+      }
       final topicId = response.payload?.trim();
       if (topicId != null && topicId.isNotEmpty) {
         _pendingNotificationTopicId = topicId;
@@ -1483,6 +1526,8 @@ Future<void> main() async {
     'audiochat_topic_important_v4', 'Importante', description: 'Avisos del tema Importante', importance: Importance.max));
   await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
     'audiochat_buzzer_v4', 'Zumbador', description: 'Avisos urgentes para entrar en un tema', importance: Importance.max));
+  await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
+    'audiochat_player', 'Reproductor de audio', description: 'Controles del audio en reproducción', importance: Importance.low));
   if (_firebaseReady) {
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       final topicId = message.data['topic_id']?.toString().trim();
@@ -1564,6 +1609,9 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       unawaited(_saveSharedPlaybackPosition(force: true));
+    }
+    if (state == AppLifecycleState.paused && _sharedPlayingMessageId != null) {
+      unawaited(_updatePlaybackNotification());
     }
     if (state == AppLifecycleState.resumed) {
       flushOutbox();
