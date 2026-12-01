@@ -3,8 +3,6 @@
 -- Mantiene las políticas anon actuales y el bucket audios público durante la transición.
 -- No programa todavía la limpieza automática.
 
-begin;
-
 alter table public.push_tokens
   add column if not exists participant_name text,
   add column if not exists user_id uuid references auth.users(id) on delete set null;
@@ -256,4 +254,3 @@ update public.retention_config
       updated_at = now()
   where id = true;
 
-commit;
