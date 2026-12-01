@@ -136,13 +136,19 @@ do $$
 declare
   cron_token text;
 begin
-  if not exists (select 1 from vault.secrets where name = 'media_cron_token_20261130') then
+  select decrypted_secret into cron_token
+  from vault.decrypted_secrets
+  where name = 'media_cron_token_20261130';
+
+  if cron_token is null then
     cron_token := encode(extensions.gen_random_bytes(32), 'hex');
     perform vault.create_secret(cron_token, 'media_cron_token_20261130');
-    update public.media_config
-      set cron_token_hash = encode(extensions.digest(cron_token, 'sha256'), 'hex')
-      where id = true;
   end if;
+
+  update public.media_config
+    set cron_token_hash = encode(extensions.digest(cron_token, 'sha256'), 'hex'),
+        updated_at = now()
+    where id = true;
 end $$;
 
 select cron.unschedule(jobid) from cron.job where jobname = 'audiochat-media-cleanup';
