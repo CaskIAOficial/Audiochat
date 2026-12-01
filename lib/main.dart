@@ -1724,8 +1724,8 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
 
 // ───────────────────────── Importar copia de seguridad ─────────────────────────
 
-/// Elige un .zip de copia de seguridad y restaura audios, no escuchados,
-/// código, nombre e identidad. Devuelve true si se restauró.
+/// Elige un .zip y restaura los archivos y estados locales.
+/// La identidad del dispositivo nunca se importa: la cuenta Auth recupera su puesto.
 Future<bool> importBackup() async {
   final picked = await openFile();
   if (picked == null) return false;
@@ -1744,13 +1744,11 @@ Future<bool> importBackup() async {
     final j = jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
     final r = j['room'] as String?;
     final n = j['name'] as String?;
-    final d = j['device'] as String?;
-    if (r == null || n == null || d == null) {
-      throw Exception('La copia está incompleta');
+    if (r != _fixedRoomCode || n == null) {
+      throw Exception('La copia no pertenece a esta sala o está incompleta');
     }
-    await prefs.setString('room', r);
+    await prefs.setString('room', _fixedRoomCode);
     await prefs.setString('name', n);
-    await prefs.setString('device', d); // así tus mensajes siguen siendo tuyos
     markHeard(((j['heard'] as List?) ?? []).cast<String>());
     final dst = await audioDir();
     final audios = Directory('${outDir.path}/audios');
@@ -3715,10 +3713,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final zipPath = '${tmp.path}/audiochat_copia_$stamp.zip';
       final metaFile = File('${tmp.path}/data.json');
       await metaFile.writeAsString(jsonEncode({
-        'version': 1,
+        'version': 2,
         'room': room,
         'name': myName,
-        'device': deviceId,
         'heard': _heard.toList(),
         'exported_at': now.toIso8601String(),
       }));
