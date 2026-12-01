@@ -38,7 +38,7 @@ Deno.serve(async (req) => {
       auth: { persistSession: false },
     });
     const bearer = req.headers.get("Authorization") ?? "";
-    const accessToken = bearer.replace(/^Bearer\\s+/i, "");
+    const accessToken = bearer.replace(/^Bearer\s+/i, "");
     if (!accessToken) return Response.json({ error: "Authentication required" }, { status: 401, headers: cors });
     const { data: auth, error: authError } = await supabase.auth.getUser(accessToken);
     if (authError || !auth.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: cors });
