@@ -20,7 +20,6 @@ create table if not exists public.media_devices (
 );
 alter table public.media_devices add column if not exists auth_user_id uuid;
 alter table public.media_devices add column if not exists participant_name text;
-alter table public.media_items add column if not exists sender_user_id uuid;
 drop index if exists public.media_devices_room_name_uidx;
 drop index if exists public.media_devices_room_participant_uidx;
 create unique index if not exists media_devices_room_user_uidx
@@ -41,6 +40,7 @@ create table if not exists public.media_items (
   created_at timestamptz not null default now(),
   remote_deleted_at timestamptz
 );
+alter table public.media_items add column if not exists sender_user_id uuid;
 -- Conserva el nombre original de los documentos multimedia.
 alter table public.media_items add column if not exists file_name text;
 
