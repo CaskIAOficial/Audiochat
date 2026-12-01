@@ -20,6 +20,33 @@ create table if not exists public.room_members (
   unique (room, user_id),
   unique (room, device_id)
 );
+create table if not exists public.room_device_slots (
+  room text not null,
+  slot smallint not null check (slot between 1 and 2),
+  device_id text not null check (length(device_id) between 1 and 200),
+  created_at timestamptz not null default now(),
+  primary key (room, slot),
+  unique (room, device_id)
+);
+alter table public.room_device_slots enable row level security;
+revoke all on public.room_device_slots from anon, authenticated;
+grant all on public.room_device_slots to service_role;
+
+-- Congela los dos dispositivos que ya pertenecen a la sala antes de retirar
+-- la dependencia de los tokens FCM, que pueden caducar o borrarse.
+insert into public.room_device_slots(room, slot, device_id)
+select 'pinga', ranked.slot::smallint, ranked.device_id
+from (
+  select device_id, row_number() over (order by device_id) as slot
+  from (
+    select distinct device_id from public.push_tokens
+    where room = 'pinga' and device_id is not null
+    order by device_id
+    limit 2
+  ) existing_devices
+) ranked
+on conflict (room, slot) do nothing;
+
 alter table public.room_members enable row level security;
 revoke all on public.room_members from anon, authenticated;
 grant select on public.room_members to authenticated;
@@ -62,6 +89,9 @@ begin
       set device_id = p_device_id, participant_name = left(trim(p_participant_name), 80),
           updated_at = now()
       where room = p_room and user_id = p_user_id;
+    update public.room_device_slots
+      set device_id = p_device_id
+      where room = p_room and slot = existing_slot;
     return jsonb_build_object(
       'ok', true, 'slot', existing_slot, 'existing', true,
       'previous_device_id', existing_device_id
@@ -72,10 +102,9 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'account_not_linked');
   end if;
 
-  if not exists (
-    select 1 from public.push_tokens
-    where room = p_room and device_id = p_device_id
-  ) then
+  select slot into free_slot from public.room_device_slots
+    where room = p_room and device_id = p_device_id;
+  if free_slot is null then
     return jsonb_build_object('ok', false, 'reason', 'device_not_pre_registered');
   end if;
 
@@ -83,14 +112,6 @@ begin
   if member_count >= 2 then
     return jsonb_build_object('ok', false, 'reason', 'room_full');
   end if;
-
-  select slots.slot into free_slot
-    from generate_series(1, 2) as slots(slot)
-    where not exists (
-      select 1 from public.room_members
-      where room = p_room and slot = slots.slot
-    )
-    order by slots.slot limit 1;
 
   insert into public.room_members(room, slot, user_id, device_id, participant_name)
     values (p_room, free_slot, p_user_id, p_device_id, left(trim(p_participant_name), 80));
