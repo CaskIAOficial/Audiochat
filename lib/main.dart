@@ -813,7 +813,7 @@ DateTime? _messageRestoreCutoff;
 DateTime? _mediaRestoreCutoff;
 Set<String> _restoredMediaIds = <String>{};
 
-List<Map<String, dynamic>> _latestTwentyPercentPerKind(
+List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
   List<Map<String, dynamic>> rows,
 ) {
   final groups = <String, List<Map<String, dynamic>>>{};
@@ -822,10 +822,12 @@ List<Map<String, dynamic>> _latestTwentyPercentPerKind(
     groups.putIfAbsent(kind, () => <Map<String, dynamic>>[]).add(row);
   }
   final selected = <Map<String, dynamic>>[];
-  for (final group in groups.values) {
+  for (final entry in groups.entries) {
+    final group = entry.value;
     group.sort((a, b) => DateTime.parse('${b['created_at']}')
         .compareTo(DateTime.parse('${a['created_at']}')));
-    final count = (group.length * 0.20).ceil();
+    final fraction = (entry.key == 'text' || entry.key == 'audio') ? 0.40 : 0.20;
+    final count = (group.length * fraction).ceil();
     selected.addAll(group.take(count));
   }
   return selected;
@@ -877,7 +879,7 @@ Future<void> loadMessageCache(String roomCode) async {
 List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) {
   final merged = <String, Map<String, dynamic>>{};
   final restoreRows = _restoreMessagesCapped
-      ? _latestTwentyPercentPerKind(remote)
+      ? _latestRestoreMessagesPerKind(remote)
       : (_messageRestoreCutoff == null
           ? remote
           : remote.where((row) {
@@ -887,9 +889,12 @@ List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) 
                   (created != null && !created.isBefore(_messageRestoreCutoff!));
             }).toList());
   for (final row in restoreRows) {
-    final copy = Map<String, dynamic>.from(row)..remove('_local_cache_only');
-    merged['${row['id']}'] = copy;
-    _cachedRoomMessages['${row['id']}'] = copy;
+    final id = '${row['id']}';
+    final cached = _cachedRoomMessages[id];
+    final source = row['remote_deleted_at'] != null && cached != null ? cached : row;
+    final copy = Map<String, dynamic>.from(source)..remove('_local_cache_only');
+    merged[id] = copy;
+    _cachedRoomMessages[id] = copy;
   }
   for (final entry in _cachedRoomMessages.entries) {
     merged.putIfAbsent(entry.key, () =>
