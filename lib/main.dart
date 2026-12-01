@@ -2120,6 +2120,9 @@ class _SetupScreenState extends State<SetupScreen> {
           'participant_name': name,
         });
         if (created.status < 200 || created.status >= 300) {
+          if (created.status == 409) {
+            throw Exception('Ese correo ya tiene una cuenta. Cambia a «Iniciar sesión» para recuperar tu puesto.');
+          }
           throw Exception('No se pudo crear la cuenta. Este móvil debe ser uno de los dos ya vinculados.');
         }
       }
@@ -2127,9 +2130,10 @@ class _SetupScreenState extends State<SetupScreen> {
       if (auth.user == null || auth.session == null) {
         throw Exception('No se pudo iniciar sesión. Comprueba el correo y la contraseña.');
       }
-      final displayName = name.isNotEmpty
+      final displayName = creating
           ? name
-          : (auth.user!.userMetadata?['display_name']?.toString() ?? email.split('@').first);
+          : (auth.user!.userMetadata?['display_name']?.toString() ??
+              prefs.getString('name') ?? email.split('@').first);
       final claim = await sb.functions.invoke('register-device', body: {
         'room': _fixedRoomCode,
         'device_id': deviceId,
@@ -2156,7 +2160,12 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _import() async {
     setState(() => importing = true);
     try {
-      if (await importBackup()) widget.onDone();
+      if (await importBackup()) {
+        if (mounted) {
+          setState(() => nameC.text = prefs.getString('name') ?? myName);
+          snack(context, 'Copia importada. Ahora inicia sesión con el correo y la contraseña de tu cuenta para recuperar el acceso al chat.');
+        }
+      }
     } catch (e) {
       if (mounted) snack(context, 'No se pudo importar: $e');
     } finally {
