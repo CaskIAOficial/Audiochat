@@ -967,7 +967,13 @@ List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) 
   for (final row in restoreRows) {
     final id = '${row['id']}';
     final cached = _cachedRoomMessages[id];
-    final source = row['remote_deleted_at'] != null && cached != null ? cached : row;
+    final source = row['remote_deleted_at'] != null && cached != null
+        ? <String, dynamic>{
+            ...row,
+            'body': cached['body'],
+            'heard_at': row['heard_at'] ?? cached['heard_at'],
+          }
+        : row;
     final copy = Map<String, dynamic>.from(source)..remove('_local_cache_only');
     merged[id] = copy;
     _cachedRoomMessages[id] = copy;
@@ -3340,24 +3346,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _storageSection() {
-    final online = widget.messages
-        .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
-        .toList();
-    final used = online.fold<int>(0, (a, m) => a + audioBytes(m));
+    final remoteRows = widget.messages.where((m) =>
+        m['remote_deleted_at'] == null &&
+        ((m['kind'] == 'audio' && m['audio_url'] != null) ||
+         (m['kind'] == 'text' && m['body'] != null))).toList();
+    final used = remoteRows.fold<int>(0, (total, message) {
+      if (message['kind'] == 'audio') return total + audioBytes(message);
+      return total + utf8.encode(message['body']?.toString() ?? '').length;
+    });
     final mainRatio = (used / _storageLimit).clamp(0.0, 1.0).toDouble();
     final left = max(0, _storageLimit - used);
-    String when;
-    if (online.isEmpty) {
-      when = 'No hay audios en el servidor';
-    } else {
-      final oldest = online.map(createdMs).reduce(min);
-      final freeAt = DateTime.fromMillisecondsSinceEpoch(oldest)
-          .add(Duration(days: widget.retention));
-      final days = (freeAt.difference(DateTime.now()).inHours / 24).ceil();
-      when = days <= 0
-          ? 'Se liberará espacio hoy'
-          : 'Se liberará espacio en $days día${days == 1 ? '' : 's'}';
-    }
 
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
@@ -3384,7 +3382,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           Text(
-            'Audios y datos del chat: ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
+            'Contenido remoto estimado (textos y audios): ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
             style: const TextStyle(fontSize: 12, color: Colors.white70),
           ),
           const SizedBox(height: 7),
@@ -3396,7 +3394,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            'Limpieza remota automática: a los 20 días y al alcanzar el 90 % se eliminan primero los datos más antiguos. Se protege siempre el 30 % más reciente. Solo se borran copias de la nube; nunca los archivos locales ni el historial guardado en este móvil. Si reinstalas la app, la primera restauración descarga como máximo el 20 % más reciente de cada tipo de contenido.',
+            'Textos y audios: retención de 20 días y limpieza al alcanzar el 90 %, empezando por lo más antiguo y conservando al menos el 40 % de la cuota. Solo se elimina el contenido remoto cuando ambos móviles confirman que lo guardan; las copias locales nunca se borran. Al reinstalar: 40 % más reciente de textos por cantidad y de audios por volumen; 20 % de fotos, vídeos y documentos por volumen de cada tipo.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -3411,7 +3409,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             padding: EdgeInsets.symmetric(vertical: 14),
             child: Divider(height: 1, color: Colors.white12),
           ),
-          const Text('Fotos y vídeos · proyecto multimedia',
+          const Text('Fotos, vídeos y documentos · proyecto multimedia',
               style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           ValueListenableBuilder<int>(
