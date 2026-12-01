@@ -4353,7 +4353,6 @@ String quoteText(Map<String, dynamic> m) {
                       );
                       setState(() {});
                       Navigator.pop(sheetContext);
-                      FocusScope.of(context).requestFocus(FocusNode());
                     },
                     child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
                   ),
