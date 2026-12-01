@@ -3011,7 +3011,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _syncAllMedia() async {
     if (_mediaSyncRunning || room.isEmpty || topics.isEmpty) return;
-    final isInitialRestore = !_initialMediaRestoreStarted || _restoreMediaCapped;
+    // Mostrar el progreso de restauración solo durante la restauración inicial
+    // de una instalación nueva. Un reinicio normal del proceso no es una
+    // reinstalación y no debe anunciar que reconstruye todos los archivos.
+    final isInitialRestore = _restoreMediaCapped;
     _initialMediaRestoreStarted = true;
     _mediaSyncRunning = true;
     if (isInitialRestore && mounted) {
