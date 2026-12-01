@@ -196,6 +196,9 @@ update storage.buckets set public = false where id = 'audios';
 drop policy if exists "subir audios" on storage.objects;
 drop policy if exists "leer audios" on storage.objects;
 drop policy if exists "borrar audios" on storage.objects;
+drop policy if exists "subir audios solo participantes" on storage.objects;
+drop policy if exists "listar audios solo participantes" on storage.objects;
+drop policy if exists "borrar audios solo participantes" on storage.objects;
 create policy "subir audios solo participantes" on storage.objects
   for insert to authenticated
   with check (
