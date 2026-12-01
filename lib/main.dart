@@ -154,6 +154,10 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
   final alertType = data['alert_type'] ?? 'message';
+  if (alertType == 'message_moved') {
+    await _applyMovedMessageNotification(backgroundNotifier, backgroundPrefs, data);
+    return;
+  }
   // Registrar el ID antes de mostrarlo para que el stream no repita el aviso al abrir.
   final messageId = data['message_id'] ?? data['alert_id'] ?? '';
   final backgroundPrefs = await SharedPreferences.getInstance();
@@ -222,6 +226,49 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     ),
     payload: topicId,
   );
+}
+
+Future<void> _applyMovedMessageNotification(FlutterLocalNotificationsPlugin plugin, SharedPreferences storage, Map<String, dynamic> data) async {
+  final oldId = (data['old_topic_id'] ?? '').toString();
+  final newId = (data['topic_id'] ?? '').toString();
+  final newName = (data['topic_name'] ?? 'Chat').toString();
+  final heard = data['was_heard']?.toString() == 'true';
+  final suppressNew = data['suppress_new_notification']?.toString() == 'true';
+  final messageId = (data['message_id'] ?? '').toString();
+  if (oldId.isNotEmpty) {
+    final key = 'notification_count_$oldId';
+    final count = storage.getInt(key) ?? 0;
+    if (count <= 1) {
+      await storage.remove(key);
+      await plugin.cancel(_stableNotificationId(oldId));
+    } else {
+      final next = count - 1;
+      await storage.setInt(key, next);
+      await plugin.show(_stableNotificationId(oldId), 'Chat',
+        '$next ${next == 1 ? 'mensaje nuevo' : 'mensajes nuevos'}',
+        NotificationDetails(android: AndroidNotificationDetails('mensajes', 'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos', importance: Importance.high,
+          priority: Priority.high, groupKey: _notificationGroupKey(oldId), setAsGroupSummary: true)), payload: oldId);
+    }
+  }
+  if (newId.isNotEmpty && !suppressNew) {
+    if (heard) {
+      await plugin.show(_stableNotificationId('moved-$messageId'), newName,
+        'Se ha movido un audio aquí · ya escuchado',
+        NotificationDetails(android: AndroidNotificationDetails('mensajes', 'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos', importance: Importance.high,
+          priority: Priority.high, groupKey: _notificationGroupKey(newId))), payload: newId);
+    } else {
+      final key = 'notification_count_$newId';
+      final next = (storage.getInt(key) ?? 0) + 1;
+      await storage.setInt(key, next);
+      await plugin.show(_stableNotificationId(newId), newName,
+        '$next ${next == 1 ? 'mensaje nuevo' : 'mensajes nuevos'} · audio pendiente de escuchar',
+        NotificationDetails(android: AndroidNotificationDetails('mensajes', 'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos', importance: Importance.high,
+          priority: Priority.high, groupKey: _notificationGroupKey(newId), setAsGroupSummary: true)), payload: newId);
+    }
+  }
 }
 
 Future<void> _registerDeviceToken(String token) async {
@@ -1452,6 +1499,12 @@ Future<void> main() async {
     FirebaseMessaging.onMessage.listen((message) {
       final data = message.data;
       final alertType = data['alert_type'];
+      if (alertType == 'message_moved') {
+        final moved = Map<String, dynamic>.from(data);
+        if (moved['topic_id']?.toString() == openTopicId) moved['suppress_new_notification'] = 'true';
+        unawaited(_applyMovedMessageNotification(notifier, prefs, moved));
+        return;
+      }
       final topicId = data['topic_id']?.toString() ?? '';
       // Con la app en primer plano, silencia únicamente el tema que el usuario
       // está leyendo. Los avisos de otros temas siguen llegando normalmente.
