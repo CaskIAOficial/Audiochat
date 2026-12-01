@@ -4807,7 +4807,12 @@ String quoteText(Map<String, dynamic> m) {
   Future<void> _moveSelected() async {
     final chosen = [
       ...msgs,
-      ...mediaMsgs.map((m) => {...m, 'sender_id': m['sender_device_id'], '_media': true}),
+      ...mediaMsgs.map((m) => {
+        ...m,
+        'sender_id': m['sender_device_id'],
+        'sender_user_id': m['sender_user_id'],
+        '_media': true,
+      }),
     ].where((m) => selected.contains(m['id']) && m['_pending'] != true).toList();
     if (chosen.isEmpty) return;
     List<Map<String, dynamic>> available = [];
