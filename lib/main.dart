@@ -2624,15 +2624,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _maybeCleanup() async {
-    if (cleaning || firstLoad) return;
-    cleaning = true;
-    try {
-      final n = await cleanupExpired(messages, retention);
-      if (n > 0 && mounted) setState(() {});
-    } catch (_) {
-    } finally {
-      cleaning = false;
-    }
+    // La retención ya no la ejecuta cada móvil por separado: el proceso
+    // programado del servidor comprueba los ACK de ambos dispositivos y
+    // protege el 40 % más reciente antes de retirar datos remotos.
+    return;
   }
 
   Future<void> _checkForUpdatesAutomatically() async {
