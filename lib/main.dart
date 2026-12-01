@@ -1488,10 +1488,8 @@ Future<bool> importBackup() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Extrae el modelo incluido en el APK en segundo plano; no requiere Internet.
-  unawaited(_ensureWhisperTinyModel().catchError((Object e) {
-    debugPrint('Audiochat: no se pudo preparar Whisper Tiny incluido: $e');
-  }));
+  // Whisper Tiny se prepara bajo demanda al pulsar «Transcribir».
+  // No se carga el modelo de 75 MB durante el arranque de la aplicación.
   prefs = await SharedPreferences.getInstance();
   final savedUpdateVersion = prefs.getInt('available_update_version');
   if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
@@ -1503,7 +1501,6 @@ Future<void> main() async {
   // Un proceso nuevo significa que la app se cerró por completo: no restaurar
   // el último tema ni reanudar automáticamente el audio de la sesión anterior.
   await _clearSavedPlayback();
-  await notifier.cancel(_playerNotificationId);
   // Persistencia global: sigue registrando la posición mientras la app permanece viva.
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
@@ -1562,6 +1559,13 @@ Future<void> main() async {
       }
     },
   );
+  // Cancelar el aviso anterior solo después de inicializar el plugin.
+  // Un fallo de notificaciones no debe impedir que Audiochat llegue a su pantalla.
+  try {
+    await notifier.cancel(_playerNotificationId);
+  } catch (e) {
+    debugPrint('Audiochat: no se pudo limpiar la notificación anterior: $e');
+  }
   // Recupera también el toque de una notificación local que abrió la app en frío.
   final localLaunch = await notifier.getNotificationAppLaunchDetails();
   final localPayload = localLaunch?.notificationResponse?.payload?.trim();
