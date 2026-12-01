@@ -845,8 +845,6 @@ List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
       selected.addAll(group.take((group.length * 0.40).ceil()));
       continue;
     }
-    // Audios: 40 % del volumen de audio más reciente, no 40 % de archivos.
-    // Los demás tipos multimedia usan el 20 % del volumen más reciente.
     final fraction = entry.key == 'audio' ? 0.40 : 0.20;
     int bytesOf(Map<String, dynamic> row) {
       final raw = row['size_bytes'];
@@ -856,11 +854,13 @@ List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
     final totalBytes = group.fold<int>(0, (sum, row) => sum + bytesOf(row));
     final targetBytes = (totalBytes * fraction).ceil();
     var accumulated = 0;
+    final chosen = <Map<String, dynamic>>[];
     for (final row in group) {
-      if (accumulated >= targetBytes && selected.isNotEmpty) break;
-      selected.add(row);
+      if (accumulated >= targetBytes && chosen.isNotEmpty) break;
+      chosen.add(row);
       accumulated += bytesOf(row);
     }
+    selected.addAll(chosen);
   }
   return selected;
 }
@@ -877,18 +877,20 @@ List<Map<String, dynamic>> _latestTwentyPercentPerKind(
   for (final group in groups.values) {
     group.sort((a, b) => DateTime.parse('${b['created_at']}')
         .compareTo(DateTime.parse('${a['created_at']}')));
-    final totalBytes = group.fold<int>(0, (sum, row) {
+    int bytesOf(Map<String, dynamic> row) {
       final raw = row['size_bytes'];
-      return sum + (raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}') ?? 0);
-    });
+      return raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}') ?? 0;
+    }
+    final totalBytes = group.fold<int>(0, (sum, row) => sum + bytesOf(row));
     final targetBytes = (totalBytes * 0.20).ceil();
     var accumulated = 0;
+    final chosen = <Map<String, dynamic>>[];
     for (final row in group) {
-      if (accumulated >= targetBytes && selected.isNotEmpty) break;
-      selected.add(row);
-      final raw = row['size_bytes'];
-      accumulated += raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}') ?? 0;
+      if (accumulated >= targetBytes && chosen.isNotEmpty) break;
+      chosen.add(row);
+      accumulated += bytesOf(row);
     }
+    selected.addAll(chosen);
   }
   return selected;
 }
