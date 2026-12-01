@@ -47,10 +47,9 @@ Deno.serve(async (req) => {
 
     // Solo los dos dispositivos ya registrados en la sala pueden crear una cuenta.
     const { data: slot, error: slotError } = await admin.from("push_tokens")
-      .select("device_id,user_id").eq("room", room).eq("device_id", device_id).maybeSingle();
+      .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
     if (slotError) throw slotError;
     if (!slot) return Response.json({ error: "Este dispositivo no es uno de los dos móviles autorizados." }, { status: 403, headers: cors });
-    if (slot.user_id) return Response.json({ error: "Este móvil ya tiene una cuenta vinculada. Usa Iniciar sesión." }, { status: 409, headers: cors });
 
     const { data: created, error: createError } = await admin.auth.admin.createUser({
       email: email.trim().toLowerCase(),
@@ -62,16 +61,16 @@ Deno.serve(async (req) => {
       return Response.json({ error: createError?.message ?? "No se pudo crear la cuenta" }, { status: 409, headers: cors });
     }
 
-    const { error: bindError } = await admin.from("push_tokens")
-      .update({
-        user_id: created.user.id,
-        participant_name: participant_name.trim(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("room", room).eq("device_id", device_id).is("user_id", null);
-    if (bindError) {
+    const { data: claim, error: claimError } = await admin.rpc("audiochat_claim_room_member", {
+      p_room: room,
+      p_user_id: created.user.id,
+      p_device_id: device_id,
+      p_participant_name: participant_name.trim(),
+      p_allow_new: true,
+    });
+    if (claimError || claim?.ok !== true) {
       await admin.auth.admin.deleteUser(created.user.id);
-      throw bindError;
+      return Response.json({ error: "La sala ya tiene sus dos participantes o este móvil ya está vinculado." }, { status: 403, headers: cors });
     }
 
     return Response.json({ created: true }, { headers: cors });
