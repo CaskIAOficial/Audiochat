@@ -1027,13 +1027,20 @@ Future<void> ackDownloadedMessages(Iterable<Map<String, dynamic>> rows) async {
   for (final row in rows) {
     final id = row['id']?.toString() ?? '';
     if (id.isEmpty) continue;
-    if (row['kind'] == 'text' && _cachedRoomMessages.containsKey(id)) {
-      ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
+    if (row['kind'] == 'text') {
+      final cached = _cachedRoomMessages[id];
+      if (cached != null && cached['body'] != null) {
+        ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
+      }
     } else if (row['kind'] == 'audio' && localIds.contains(id)) {
       try {
         final file = await localFile(id);
-        if (await file.exists() && await file.length() > 0) {
-          ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
+        if (await file.exists()) {
+          final length = await file.length();
+          final expected = (row['size_bytes'] as num?)?.toInt() ?? 0;
+          if (length > 0 && (expected <= 0 || length == expected)) {
+            ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
+          }
         }
       } catch (_) {}
     }
