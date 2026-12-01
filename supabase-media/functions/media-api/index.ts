@@ -56,47 +56,50 @@ function extension(mime: string) {
   return map[mime] ?? "bin";
 }
 
-async function registerDevice(roomHash: string, deviceId: string, participantName: string) {
+async function registerDevice(roomHash: string, deviceId: string, participantName: string, authUserId: string) {
   const { data: room, error: roomError } = await admin.from("media_rooms")
     .upsert({ room_hash: roomHash }, { onConflict: "room_hash" })
     .select("expected_devices").single();
   if (roomError) throw roomError;
 
-  const name = participantName.trim().slice(0, 80);
-  const { data: byName, error: nameError } = name
-    ? await admin.from("media_devices").select("device_id")
-        .eq("room_hash", roomHash).eq("participant_name", name).maybeSingle()
-    : { data: null, error: null };
-  if (nameError) throw nameError;
-
-  // Tras reinstalar, Android conserva ANDROID_ID. Si la versión anterior usaba
-  // un ID aleatorio, localizar su ID anterior por el nombre remitente y sustituirlo.
-  let previousId = byName?.device_id as string | undefined;
-  if (!previousId && name) {
-    const { data: previousMedia, error: previousError } = await admin.from("media_items")
-      .select("sender_device_id").eq("room_hash", roomHash)
-      .eq("sender_name", name).order("created_at", { ascending: false }).limit(1).maybeSingle();
-    if (previousError) throw previousError;
-    previousId = previousMedia?.sender_device_id as string | undefined;
+  const { data: byDevice, error: deviceError } = await admin.from("media_devices")
+    .select("device_id,auth_user_id").eq("room_hash", roomHash)
+    .eq("device_id", deviceId).maybeSingle();
+  if (deviceError) throw deviceError;
+  if (byDevice?.auth_user_id && byDevice.auth_user_id !== authUserId) {
+    throw new Error("Este móvil está vinculado a otra cuenta de Audiochat.");
   }
-  if (previousId && previousId !== deviceId) {
+
+  let previousId: string | null = byDevice?.device_id ?? null;
+  if (!previousId) {
+    const { data: byUser, error: userError } = await admin.from("media_devices")
+      .select("device_id").eq("room_hash", roomHash)
+      .eq("auth_user_id", authUserId).maybeSingle();
+    if (userError) throw userError;
+    previousId = byUser?.device_id ?? null;
+  }
+
+  if (!previousId) {
+    const { count, error: countError } = await admin.from("media_devices")
+      .select("*", { count: "exact", head: true }).eq("room_hash", roomHash);
+    if (countError) throw countError;
+    if ((count ?? 0) >= room.expected_devices) {
+      throw new Error("Esta sala ya tiene vinculadas las dos cuentas permitidas.");
+    }
+  } else if (previousId !== deviceId) {
+    // Un móvil nuevo recupera solo el puesto de su propia cuenta; las marcas de
+    // descarga del móvil antiguo no sirven como prueba en el nuevo dispositivo.
     await admin.from("media_download_acks").delete()
       .eq("room_hash", roomHash).eq("device_id", previousId);
     await admin.from("media_devices").delete()
       .eq("room_hash", roomHash).eq("device_id", previousId);
   }
 
-  const { count, error: countError } = await admin.from("media_devices")
-    .select("*", { count: "exact", head: true }).eq("room_hash", roomHash);
-  if (countError) throw countError;
-  const { data: existing, error: existingError } = await admin.from("media_devices")
-    .select("device_id").eq("room_hash", roomHash).eq("device_id", deviceId).maybeSingle();
-  if (existingError) throw existingError;
-  if (!existing && (count ?? 0) >= room.expected_devices) {
-    throw new Error("Esta sala ya tiene registrados los dos móviles permitidos.");
-  }
   const { error } = await admin.from("media_devices").upsert({
-    room_hash: roomHash, device_id: deviceId, participant_name: name || null,
+    room_hash: roomHash,
+    device_id: deviceId,
+    auth_user_id: authUserId,
+    participant_name: participantName.trim().slice(0, 80) || null,
     last_seen_at: new Date().toISOString(),
   }, { onConflict: "room_hash,device_id" });
   if (error) throw error;
@@ -252,6 +255,19 @@ Deno.serve(async (req: Request) => {
       return json(await scheduledCleanup());
     }
 
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const authResponse = await fetch("https://fsxafpuwvlsqijptslnd.supabase.co/auth/v1/user", {
+      headers: {
+        apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
+        Authorization: authHeader,
+      },
+    });
+    if (!authHeader.startsWith("Bearer ") || !authResponse.ok) {
+      return json({ error: "Inicia sesión con tu cuenta de Audiochat." }, 401);
+    }
+    const authUser = await authResponse.json();
+    if (typeof authUser?.id !== "string") return json({ error: "Sesión no válida." }, 401);
+
     const roomCode = req.headers.get("x-audiochat-room") ?? "";
     const deviceId = req.headers.get("x-audiochat-device-id") ?? "";
     const participantName = req.headers.get("x-audiochat-sender") ?? "";
@@ -260,7 +276,7 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Faltan el código de sala o el identificador del móvil." }, 400);
     }
     const roomHash = await hashRoom(roomCode);
-    await registerDevice(roomHash, deviceId, participantName);
+    await registerDevice(roomHash, deviceId, participantName, authUser.id);
 
     if (action === "register") return json({ registered: true });
 
