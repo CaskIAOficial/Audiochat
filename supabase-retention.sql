@@ -239,6 +239,7 @@ create table if not exists public.retention_config (
 );
 alter table public.messages add column if not exists remote_deleted_at timestamptz;
 alter table public.messages add column if not exists sender_user_id uuid references auth.users(id) on delete set null default auth.uid();
+alter table public.audio_requests add column if not exists requester_user_id uuid references auth.users(id) on delete set null default auth.uid();
 create index if not exists messages_room_sender_user_idx
   on public.messages (room, sender_user_id, created_at);
 update public.messages m
@@ -246,6 +247,11 @@ update public.messages m
   from public.room_members rm
   where m.room = rm.room and m.sender_id = rm.device_id
     and m.sender_user_id is null;
+update public.audio_requests r
+  set requester_user_id = rm.user_id
+  from public.room_members rm
+  where r.room = rm.room and r.requester_id = rm.device_id
+    and r.requester_user_id is null;
 alter table public.retention_config alter column minimum_keep_fraction set default 0.40;
 update public.retention_config set minimum_keep_fraction = 0.40 where id = true;
 alter table public.retention_config enable row level security;
