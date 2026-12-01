@@ -80,13 +80,13 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'room_full');
   end if;
 
-  select candidate into free_slot
-    from generate_series(1, 2) as candidate
+  select slots.slot into free_slot
+    from generate_series(1, 2) as slots(slot)
     where not exists (
       select 1 from public.room_members
-      where room = p_room and slot = candidate
+      where room = p_room and slot = slots.slot
     )
-    order by candidate limit 1;
+    order by slots.slot limit 1;
 
   insert into public.room_members(room, slot, user_id, device_id, participant_name)
     values (p_room, free_slot, p_user_id, p_device_id, left(trim(p_participant_name), 80));
