@@ -39,6 +39,7 @@ from (
 on conflict (room, slot) do nothing;
 
 alter table public.messages add column if not exists sender_user_id uuid references auth.users(id) on delete set null default auth.uid();
+alter table public.audio_requests add column if not exists requester_user_id uuid references auth.users(id) on delete set null default auth.uid();
 create index if not exists messages_room_sender_user_idx
   on public.messages (room, sender_user_id, created_at);
 
