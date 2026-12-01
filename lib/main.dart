@@ -2964,7 +2964,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ]),
       ('v19', [
         'Título de compilación: Update pubspec.yaml.',
-        'Actualizar la configuración y dependencias del proyecto Flutter para mantener la compilación y la versión de la aplicación alineadas.',
+        'Ajuste de pubspec.yaml para el paquete Flutter. El título de esa compilación no documenta una función nueva concreta.',
       ]),
       ('v15', [
         'Título de compilación: Tema Importante con avisos parpadeantes, mensajes muy importantes y botón al primer audio sin escuchar.',
@@ -3018,6 +3018,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showDialog<void>(context: context, builder: (c) => AlertDialog(
       title: const Text('Novedades de Audiochat'),
       content: SizedBox(width: double.maxFinite, child: ListView(shrinkWrap: true, children: [
+        const Text('Historial de versiones publicadas, contrastado con los títulos de las compilaciones de GitHub Actions. Las pruebas repetidas y compilaciones fallidas que nunca se publicaron no aparecen como versiones instalables.', style: TextStyle(fontSize: 12, color: Colors.white70)),
+        const SizedBox(height: 12),
         for (final version in versions) ...[
           Text(version.$1, style: const TextStyle(fontWeight: FontWeight.bold, color: kAccent)),
           const SizedBox(height: 6),
