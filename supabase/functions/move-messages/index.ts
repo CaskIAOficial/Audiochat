@@ -37,11 +37,7 @@ Deno.serve(async (req) => {
       auth: { persistSession: false },
     });
     const bearer = req.headers.get("Authorization") ?? "";
-    const accessToken = bearer.replace(/^Bearer\s+/i, "");
-    if (!accessToken) return Response.json({ error: "Authentication required" }, { status: 401, headers: cors });
-    const { data: auth, error: authError } = await supabase.auth.getUser(accessToken);
-    if (authError || !auth.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: cors });
-
+    const accessToken = bearer.replace(/^Bearer\\s+/i, "");
     const body = await req.json();
     const room = String(body.room ?? "").trim().toLowerCase();
     const deviceId = String(body.device_id ?? "");
@@ -55,11 +51,27 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Invalid move request" }, { status: 400, headers: cors });
     }
 
-    const { data: sender, error: senderError } = await supabase.from("room_members")
-      .select("device_id").eq("room", room).eq("user_id", auth.user.id).maybeSingle();
-    if (senderError) throw senderError;
-    if (!sender || sender.device_id !== deviceId) {
-      return Response.json({ error: "Device is not registered for this account" }, { status: 403, headers: cors });
+    const suppliedApiKey = req.headers.get("apikey") ?? "";
+    const legacyAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+    const legacyCall = !accessToken || accessToken === suppliedApiKey ||
+      accessToken === legacyAnonKey || accessToken.startsWith("sb_publishable_");
+    if (legacyCall) {
+      // Compatibilidad temporal con v83 mientras el segundo móvil actualiza.
+      const { data: legacyDevice, error: legacyError } = await supabase.from("push_tokens")
+        .select("device_id").eq("room", room).eq("device_id", deviceId).maybeSingle();
+      if (legacyError) throw legacyError;
+      if (!legacyDevice) {
+        return Response.json({ error: "Device is not registered in this room" }, { status: 403, headers: cors });
+      }
+    } else {
+      const { data: auth, error: authError } = await supabase.auth.getUser(accessToken);
+      if (authError || !auth.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: cors });
+      const { data: sender, error: senderError } = await supabase.from("room_members")
+        .select("device_id").eq("room", room).eq("user_id", auth.user.id).maybeSingle();
+      if (senderError) throw senderError;
+      if (!sender || sender.device_id !== deviceId) {
+        return Response.json({ error: "Device is not registered for this account" }, { status: 403, headers: cors });
+      }
     }
 
     const { data: target, error: targetError } = await supabase.from("topics")
