@@ -3320,6 +3320,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _mediaLoading = false;
   bool _mediaBusy = false;
   final textC = TextEditingController();
+  final _textFocus = FocusNode();
   final rec = AudioRecorder();
   final selected = <String>{}; // ids de mensajes seleccionados para borrar
   final _scroll = ScrollController();
@@ -3336,6 +3337,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _buzzSending = false;
   final _keys = <String, GlobalKey>{}; // para saltar a un mensaje concreto
   final _mediaReplyCache = <String, Map<String, dynamic>>{};
+  bool _emojiPanelOpen = false;
   String? _hlId; // mensaje resaltado un momento
 
   String get topicId => widget.topic['id'] as String;
@@ -3450,6 +3452,7 @@ String quoteText(Map<String, dynamic> m) {
     previewPlayer?.dispose();
     rec.dispose();
     textC.dispose();
+    _textFocus.dispose();
     super.dispose();
   }
 
@@ -4382,62 +4385,48 @@ String quoteText(Map<String, dynamic> m) {
     );
   }
 
-  void _showEmojiPicker() {
-    const emojis = [
-      '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😍','🥰',
-      '😘','😎','🤔','🙄','😴','😭','😡','🥳','🤗','🤝','👏','👍',
-      '👎','❤️','🧡','💛','💚','💙','💜','🖤','💔','🔥','✨','🎉',
-      '💯','🙏','👌','🤌','💪','👀','🐱','🐶','🍕','☕','⚽','🏍️',
-    ];
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: kBarDark,
-      isScrollControlled: true,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  const Expanded(child: Text('Emojis', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
-                  IconButton(onPressed: () => Navigator.pop(sheetContext), icon: const Icon(Icons.close)),
-                ],
-              ),
-              SizedBox(
-                height: 230,
-                child: GridView.builder(
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 8, mainAxisSpacing: 4, crossAxisSpacing: 4,
-                  ),
-                  itemCount: emojis.length,
-                  itemBuilder: (_, index) => InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () {
-                      final value = emojis[index];
-                      final current = textC.value;
-                      final selection = current.selection;
-                      final start = selection.isValid ? selection.start : current.text.length;
-                      final end = selection.isValid ? selection.end : current.text.length;
-                      final updated = current.text.replaceRange(start, end, value);
-                      textC.value = TextEditingValue(
-                        text: updated,
-                        selection: TextSelection.collapsed(offset: start + value.length),
-                      );
-                      setState(() {});
-                      Navigator.pop(sheetContext);
-                    },
-                    child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  static const _chatEmojis = [
+    '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😍','🥰','😘','😎','🤔','🙄','😴','😭','😡','🥳','🤗','🤝','👏','👍','👎','❤️','🧡','💛','💚','💙','💜','🖤','💔','🔥','✨','🎉','💯','🙏','👌','🤌','💪','👀','🐱','🐶','🍕','☕','⚽','🏍️','💀','🤯','🥹','😇','😏','😜','🤩','🥺','😤','🤬','🤮','🤧','😷','🤒','🤕','💩','👻','👽','🤖','🎃','❤️‍🔥','💖','💘','💝','💞','💕','💫','⭐','🌟','⚡','☀️','🌙','🌈','☔','❄️','🌹','🌻','🍀','🍻','🍔','🍟','🍿','🎂','🎁','🎮','🎧','🎵','🎤','🏆','🚗','✈️','🚀','🏀','🎯','💻','📱','💡','🔧'
+  ];
+
+  void _toggleEmojiPanel() {
+    if (_emojiPanelOpen) {
+      setState(() => _emojiPanelOpen = false);
+      _textFocus.requestFocus();
+    } else {
+      FocusScope.of(context).unfocus();
+      setState(() => _emojiPanelOpen = true);
+    }
   }
+
+  Widget _emojiPanel() => Container(
+    height: 245, color: kBarDark, padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+    child: Column(children: [
+      Row(children: [
+        const Expanded(child: Text('EMOJIS', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white70))),
+        IconButton(tooltip: 'Volver al teclado', onPressed: () { setState(() => _emojiPanelOpen = false); _textFocus.requestFocus(); }, icon: const Icon(Icons.keyboard_alt_outlined)),
+        IconButton(tooltip: 'Cerrar emojis', onPressed: () => setState(() => _emojiPanelOpen = false), icon: const Icon(Icons.close)),
+      ]),
+      Expanded(child: GridView.builder(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 8, mainAxisSpacing: 2, crossAxisSpacing: 2),
+        itemCount: _chatEmojis.length,
+        itemBuilder: (_, index) => InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () {
+            final value = _chatEmojis[index];
+            final current = textC.value;
+            final selection = current.selection;
+            final start = selection.isValid ? selection.start : current.text.length;
+            final end = selection.isValid ? selection.end : current.text.length;
+            final updated = current.text.replaceRange(start, end, value);
+            textC.value = TextEditingValue(text: updated, selection: TextSelection.collapsed(offset: start + value.length));
+            setState(() {});
+          },
+          child: Center(child: Text(_chatEmojis[index], style: const TextStyle(fontSize: 25))),
+        ),
+      )),
+    ]),
+  );
 
   Widget _inputBar() {
     return SafeArea(
@@ -4520,12 +4509,14 @@ String quoteText(Map<String, dynamic> m) {
                   ),
                   IconButton(
                     tooltip: 'Insertar emoji',
-                    onPressed: _showEmojiPicker,
+                    onPressed: _toggleEmojiPanel,
                     icon: const Icon(Icons.emoji_emotions_outlined),
                   ),
                   Expanded(
                     child: TextField(
                       controller: textC,
+                      focusNode: _textFocus,
+                      onTap: () { if (_emojiPanelOpen) setState(() => _emojiPanelOpen = false); },
                       minLines: 1,
                       maxLines: 4,
                       textCapitalization: TextCapitalization.sentences,
@@ -4796,7 +4787,7 @@ String quoteText(Map<String, dynamic> m) {
               color: kBarDark,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: [if (replyTo != null) _replyStrip(), _inputBar()],
+                children: [if (replyTo != null) _replyStrip(), if (_emojiPanelOpen) _emojiPanel(), _inputBar()],
               ),
             ),
           ],
