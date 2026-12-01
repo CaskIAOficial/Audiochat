@@ -28,6 +28,12 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Invalid API key" }, { status: 401, headers: corsHeaders });
     }
 
+    const admin = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false, autoRefreshToken: false } },
+    );
+
     const body = await req.json();
     const { room, device_id, token, platform = "android", action = "register", participant_name = "" } = body;
     if (
