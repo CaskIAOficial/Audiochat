@@ -34,6 +34,8 @@ const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
+final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
+const int _playerNotificationId = 990021;
 String? _sharedPlayingMessageId;
 String? _sharedPlayingTopicId;
 StreamSubscription<Duration>? _sharedPositionSubscription;
@@ -1364,11 +1366,16 @@ Future<void> main() async {
   // Persistencia global: sigue registrando la posición aunque el usuario salga del tema.
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
+    _sharedPlayerTick.value++;
+  });
+  _sharedChatAudioPlayer.onPlayerStateChanged.listen((_) {
+    unawaited(_updatePlaybackNotification());
   });
   _sharedCompletionSubscription ??= _sharedChatAudioPlayer.onPlayerComplete.listen((_) {
     _sharedPlayingMessageId = null;
     _sharedPlayingTopicId = null;
     unawaited(_clearSavedPlayback());
+    unawaited(_updatePlaybackNotification());
   });
   _heard = (prefs.getStringList('heard') ?? []).toSet();
   _unheardOverrides = (prefs.getStringList('unheard_overrides') ?? []).toSet();
