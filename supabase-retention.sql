@@ -59,8 +59,7 @@ select cron.schedule(
       url := 'https://fsxafpuwvlsqijptslnd.supabase.co/functions/v1/retention-cleanup',
       headers := jsonb_build_object(
         'Content-Type', 'application/json',
-        'apikey', current_setting('app.settings.service_role_key', true),
-        'x-audiochat-cron-token',
+                'x-audiochat-cron-token',
         (select decrypted_secret from vault.decrypted_secrets where name='audiochat_retention_cron_token_v84')
       ),
       body := '{}'::jsonb
