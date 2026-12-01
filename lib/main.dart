@@ -232,9 +232,10 @@ Future<void> _applyMovedMessageNotification(FlutterLocalNotificationsPlugin plug
   final oldId = (data['old_topic_id'] ?? '').toString();
   final newId = (data['topic_id'] ?? '').toString();
   final newName = (data['topic_name'] ?? 'Chat').toString();
-  final heard = data['was_heard']?.toString() == 'true';
-  final suppressNew = data['suppress_new_notification']?.toString() == 'true';
   final messageId = (data['message_id'] ?? '').toString();
+  final locallyMarkedUnheard = (storage.getStringList('unheard_overrides') ?? const <String>[]).contains(messageId);
+  final heard = data['was_heard']?.toString() == 'true' && !locallyMarkedUnheard;
+  final suppressNew = data['suppress_new_notification']?.toString() == 'true';
   if (oldId.isNotEmpty) {
     final key = 'notification_count_$oldId';
     final count = storage.getInt(key) ?? 0;
