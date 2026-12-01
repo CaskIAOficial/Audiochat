@@ -2738,7 +2738,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final selected = data.where((m) =>
           m['_local_cache_only'] != true &&
           (m['kind'] == 'text' || m['kind'] == 'audio')).toList();
-      final textDone = selected.where((m) => m['kind'] == 'text').length;
       final audioRows = selected.where((m) =>
           m['kind'] == 'audio' &&
           (localIds.contains(m['id']) || m['audio_url'] != null)).toList();
