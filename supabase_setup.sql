@@ -24,6 +24,7 @@ create table if not exists messages (
 
 -- Tamaño del audio en el servidor (para la barra de almacenamiento)
 alter table messages add column if not exists size_bytes bigint;
+alter table messages add column if not exists sender_user_id uuid references auth.users(id) on delete set null default auth.uid();
 
 -- Ajustes compartidos entre los dos (días que un audio está en el servidor)
 create table if not exists room_settings (
