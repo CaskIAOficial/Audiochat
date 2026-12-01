@@ -74,10 +74,14 @@ Deno.serve(async (req) => {
     }
 
     if (action === "claim") {
-      // Si recupera la cuenta en otro móvil, deja de enviar avisos al móvil antiguo.
-      const { error: staleTokensError } = await admin.from("push_tokens")
-        .delete().eq("room", room).eq("user_id", userId).neq("device_id", device_id);
-      if (staleTokensError) throw staleTokensError;
+      // Si recupera la cuenta en otro móvil, elimina el token del dispositivo anterior,
+      // aunque ese token no tuviera user_id porque se registró antes de crear la cuenta.
+      const previousDeviceId = claim?.previous_device_id;
+      if (typeof previousDeviceId === "string" && previousDeviceId !== device_id) {
+        const { error: staleTokenError } = await admin.from("push_tokens")
+          .delete().eq("room", room).eq("device_id", previousDeviceId);
+        if (staleTokenError) throw staleTokenError;
+      }
       return Response.json({ claimed: true }, { headers: corsHeaders });
     }
 
