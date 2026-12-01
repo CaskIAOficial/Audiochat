@@ -244,6 +244,57 @@ create policy "v84 authenticated members audio requests" on public.audio_request
   using (public.audiochat_is_member(room))
   with check (public.audiochat_is_member(room));
 
+-- Durante la transición el bucket sigue público para v83, pero v84 ya puede
+-- subir, leer, reemplazar y borrar audios con su sesión autenticada.
+drop policy if exists "v84 authenticated upload audios" on storage.objects;
+drop policy if exists "v84 authenticated read audios" on storage.objects;
+drop policy if exists "v84 authenticated update audios" on storage.objects;
+drop policy if exists "v84 authenticated delete audios" on storage.objects;
+
+create policy "v84 authenticated upload audios" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+create policy "v84 authenticated read audios" on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+create policy "v84 authenticated update audios" on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  )
+  with check (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+create policy "v84 authenticated delete audios" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+
 alter table public.retention_config enable row level security;
 revoke all on public.retention_config from anon, authenticated;
 grant all on public.retention_config to service_role;
