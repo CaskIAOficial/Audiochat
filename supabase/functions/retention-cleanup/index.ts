@@ -79,7 +79,7 @@ async function deleteRemotePayload(message: any) {
 }
 
 async function cleanRoom(room: string, quotaBytes: number, minimumKeepFraction: number) {
-  const { data: devicesRows, error: devicesError } = await admin.from("push_tokens")
+  const { data: devicesRows, error: devicesError } = await admin.from("room_members")
     .select("device_id").eq("room", room);
   if (devicesError) throw devicesError;
   const devices = [...new Set((devicesRows ?? []).map((r) => r.device_id as string))];
