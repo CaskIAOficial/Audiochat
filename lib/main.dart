@@ -176,6 +176,13 @@ bool isMineMessage(Map<String, dynamic> message) {
       message['sender_id'] == deviceId;
 }
 
+bool isMineRequest(Map<String, dynamic> request) {
+  final userId = sb.auth.currentUser?.id;
+  final requesterUserId = request['requester_user_id']?.toString();
+  return (userId != null && requesterUserId == userId) ||
+      request['requester_id'] == deviceId;
+}
+
 @pragma('vm:entry-point')
 Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -654,7 +661,7 @@ List<String> _idList(dynamic v) => ((v as List?) ?? const []).cast<String>();
 /// Audios que yo he pedido y aún no han sido subidos.
 Set<String> waitingIds() => {
       for (final r in requestsNotifier.value)
-        if (r['requester_id'] == deviceId &&
+        if (isMineRequest(r) &&
             (r['status'] == 'pending' || r['status'] == 'accepted'))
           ..._idList(r['message_ids']),
     };
@@ -662,7 +669,7 @@ Set<String> waitingIds() => {
 /// Audios que pedí y el otro ya no tenía.
 Set<String> unavailableIds() => {
       for (final r in requestsNotifier.value)
-        if (r['requester_id'] == deviceId && r['status'] == 'done')
+        if (isMineRequest(r) && r['status'] == 'done')
           ..._idList(r['unavailable_ids']),
     };
 
@@ -2551,7 +2558,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         for (final r in rows) {
           if (!mounted) return;
           final rid = r['id'] as String;
-          if (r['requester_id'] == deviceId) continue;
+          if (isMineRequest(r)) continue;
           if (r['status'] == 'pending' && !_promptedReq.contains(rid)) {
             _promptedReq.add(rid);
             if (await _askSend(r)) {
@@ -2575,7 +2582,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         for (final r in rows) {
           if (!mounted) return;
           final rid = r['id'] as String;
-          if (r['requester_id'] != deviceId || seen.contains(rid)) continue;
+          if (!isMineRequest(r) || seen.contains(rid)) continue;
           final st = r['status'];
           if (st != 'declined' && st != 'done') continue;
           seen.add(rid);
