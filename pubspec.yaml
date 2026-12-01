@@ -23,6 +23,8 @@ dependencies:
   firebase_core: ^4.0.0
   firebase_messaging: ^16.0.0
   video_player: ^2.9.2
+  image_picker: ^1.1.2
+  open_filex: ^4.6.0
 
 # Arregla un error de compilación: record_linux 0.7.x es incompatible
 # con record_platform_interface 1.6 (no afecta a Android).

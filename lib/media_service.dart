@@ -54,6 +54,18 @@ class MediaService {
       case 'video/quicktime': return 'mov';
       case 'video/webm': return 'webm';
       case 'video/mp4': return 'mp4';
+      case 'application/pdf': return 'pdf';
+      case 'text/plain': return 'txt';
+      case 'text/csv': return 'csv';
+      case 'application/rtf': return 'rtf';
+      case 'application/msword': return 'doc';
+      case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': return 'docx';
+      case 'application/vnd.ms-excel': return 'xls';
+      case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': return 'xlsx';
+      case 'application/vnd.ms-powerpoint': return 'ppt';
+      case 'application/vnd.openxmlformats-officedocument.presentationml.presentation': return 'pptx';
+      case 'application/zip': return 'zip';
+      case 'application/x-7z-compressed': return '7z';
       default: return 'bin';
     }
   }
@@ -61,7 +73,7 @@ class MediaService {
   Future<File> localFile(String id, String mime) async =>
       File('${(await _mediaDirectory()).path}/$id.${_extension(mime)}');
 
-  /// Cuenta únicamente fotos y vídeos que existen físicamente en este móvil.
+  /// Cuenta fotos, vídeos y documentos que existen físicamente en este móvil.
   /// Ignora archivos parciales de descarga y no consulta ni modifica la nube.
   Future<Map<String, int>> localStorageStats() async {
     final dir = await _mediaDirectory();
@@ -69,7 +81,8 @@ class MediaService {
     var bytes = 0;
     const extensions = {
       'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif',
-      'mov', 'webm', 'mp4',
+      'mov', 'webm', 'mp4', 'pdf', 'txt', 'csv', 'rtf', 'doc', 'docx',
+      'xls', 'xlsx', 'ppt', 'pptx', 'zip', '7z',
     };
     await for (final entity in dir.list(followLinks: false)) {
       if (entity is! File || entity.path.endsWith('.part')) continue;
@@ -94,6 +107,7 @@ class MediaService {
     String? kind,
     String? mime,
     String? sender,
+    String? fileName,
     int? durationMs,
     List<int>? bytes,
   }) async {
@@ -109,6 +123,7 @@ class MediaService {
       if (kind != null) request.headers.set('x-audiochat-kind', kind);
       if (mime != null) request.headers.set('x-audiochat-mime', mime);
       if (sender != null) request.headers.set('x-audiochat-sender', sender);
+      if (fileName != null) request.headers.set('x-audiochat-filename', fileName);
       if (durationMs != null) request.headers.set('x-audiochat-duration-ms', '$durationMs');
       request.headers.contentType = bytes == null
           ? ContentType.json
@@ -155,6 +170,7 @@ class MediaService {
     required String kind,
     required String mime,
     required File file,
+    String? fileName,
   }) async {
     final length = await file.length();
     if (length <= 0 || length > maxFileBytes) {
@@ -167,6 +183,7 @@ class MediaService {
       queue.add({
         'room': room, 'deviceId': deviceId, 'topicId': topicId,
         'mediaId': mediaId, 'sender': sender, 'kind': kind, 'mime': mime,
+        'fileName': fileName ?? file.uri.pathSegments.last,
         'localPath': local.path, 'queuedAt': DateTime.now().millisecondsSinceEpoch,
       });
       queue.sort((a, b) => (a['queuedAt'] as int).compareTo(b['queuedAt'] as int));
@@ -196,7 +213,8 @@ class MediaService {
             action: 'upload', room: item['room'] as String,
             deviceId: item['deviceId'] as String, topicId: item['topicId'] as String,
             mediaId: item['mediaId'] as String, sender: item['sender'] as String,
-            kind: item['kind'] as String, mime: item['mime'] as String, bytes: bytes,
+            kind: item['kind'] as String, mime: item['mime'] as String,
+            fileName: item['fileName'] as String?, bytes: bytes,
           );
           queue.removeAt(0);
           await _writeUploadQueue(queue);

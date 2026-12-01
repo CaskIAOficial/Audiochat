@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
@@ -30,6 +32,9 @@ const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
+// Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
+final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
+String? _sharedPlayingMessageId;
 final ValueNotifier<int> mediaUsedBytes = ValueNotifier<int>(0);
 final ValueNotifier<int> mediaQuotaBytes = ValueNotifier<int>(1024 * 1024 * 1024);
 
@@ -577,7 +582,13 @@ void markHeard(Iterable<String> ids) {
 }
 
 void snack(BuildContext c, String s) =>
-    ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(s)));
+    ScaffoldMessenger.of(c).showSnackBar(SnackBar(
+      content: Text(s),
+      behavior: SnackBarBehavior.floating,
+      // Deja libre el compositor del chat y sitúa los avisos por encima.
+      margin: EdgeInsets.fromLTRB(12, 0, 12, 84 + MediaQuery.of(c).padding.bottom),
+      duration: const Duration(seconds: 3),
+    ));
 
 // ───────────────────────── Audios guardados en el móvil ─────────────────────────
 
@@ -1187,8 +1198,8 @@ Future<void> flushReceipts() async {
 // ───────────────────────── Actualizar la app ─────────────────────────
 
 /// Busca una versión nueva en GitHub Releases y ofrece descargarla.
-Future<void> checkUpdate(BuildContext context) async {
-  snack(context, 'Buscando actualización…');
+Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
+  if (!silent) snack(context, 'Buscando actualización…');
   try {
     final client = HttpClient();
     final req = await client.getUrl(Uri.parse(_releasesApi));
@@ -1206,13 +1217,13 @@ Future<void> checkUpdate(BuildContext context) async {
     final latest =
         int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (latest <= _buildNumber) {
-      snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
+      if (!silent) snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
       return;
     }
     final assets = (j['assets'] as List).cast<Map<String, dynamic>>();
     final apk = assets.where((a) => (a['name'] as String).endsWith('.apk'));
     if (apk.isEmpty) {
-      snack(context, 'Hay versión nueva pero aún no tiene APK');
+      if (!silent) snack(context, 'Hay versión nueva pero aún no tiene APK');
       return;
     }
     final url = apk.first['browser_download_url'] as String;
@@ -1236,7 +1247,7 @@ Future<void> checkUpdate(BuildContext context) async {
       await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
     }
   } catch (e) {
-    if (context.mounted) snack(context, 'Error al buscar actualización: $e');
+    if (context.mounted && !silent) snack(context, 'Error al buscar actualización: $e');
   }
 }
 
@@ -1644,7 +1655,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Map<String, dynamic>> topics = [];
   List<Map<String, dynamic>> messages = [];
   final seen = <String>{};
@@ -1664,10 +1675,20 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _seededImportant = false;
   final _impSeen = <String>{}; // mensajes importantes ya avisados
   Timer? remindTimer;
+  List<String> _localTopicOrder = [];
+  Timer? _automaticUpdateTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _localTopicOrder = prefs.getStringList('topic_order_$room') ?? <String>[];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkForUpdatesAutomatically();
+    });
+    _automaticUpdateTimer = Timer.periodic(const Duration(hours: 8), (_) {
+      if (mounted) _checkForUpdatesAutomatically();
+    });
     _mediaSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) => _syncAllMedia());
     subT = sb
         .from('topics')
@@ -2066,7 +2087,8 @@ class _HomeScreenState extends State<HomeScreen> {
             if (!seen.add(eventId)) continue;
             if (event['event_type'] == 'storage_warning') {
               toast('Aviso: el almacenamiento de fotos y vídeos se acerca al 90 %.');
-            } else if (event['event_type'] == 'cleanup_completed') {
+            } else if (event['event_type'] == 'cleanup_completed' ||
+                event['event_type'] == 'manual_cleanup_completed') {
               toast('Limpieza multimedia realizada. Las copias del móvil siguen guardadas.');
             } else if (event['event_type'] == 'uploads_paused') {
               toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
@@ -2106,8 +2128,26 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _checkForUpdatesAutomatically() async {
+    if (!mounted || room.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = prefs.getInt('last_auto_update_check') ?? 0;
+    if (now - last < const Duration(hours: 6).inMilliseconds) return;
+    await prefs.setInt('last_auto_update_check', now);
+    await checkUpdate(context, silent: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkForUpdatesAutomatically();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _automaticUpdateTimer?.cancel();
     cleanTimer?.cancel();
     _mediaSyncTimer?.cancel();
     remindTimer?.cancel();
@@ -2213,10 +2253,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _home(BuildContext context) {
     // El tema Importante siempre va el primero
-    final shown = [
-      ...topics.where(isImportantTopic),
-      ...topics.where((t) => !isImportantTopic(t)),
-    ];
+    final importantTopics = topics.where(isImportantTopic).toList();
+    final normalTopics = topics.where((t) => !isImportantTopic(t)).toList()
+      ..sort((a, b) {
+        final ai = _localTopicOrder.indexOf('${a['id']}');
+        final bi = _localTopicOrder.indexOf('${b['id']}');
+        final av = ai < 0 ? 1 << 30 : ai;
+        final bv = bi < 0 ? 1 << 30 : bi;
+        return av.compareTo(bv);
+      });
+    final shown = [...importantTopics, ...normalTopics];
+    void reorderTopics(int oldIndex, int newIndex) {
+      final fixed = importantTopics.length;
+      if (oldIndex < fixed || newIndex < fixed) return;
+      if (newIndex > oldIndex) newIndex--;
+      final reordered = List<Map<String, dynamic>>.of(normalTopics);
+      final moved = reordered.removeAt(oldIndex - fixed);
+      reordered.insert(newIndex - fixed, moved);
+      _localTopicOrder = reordered.map((t) => '${t['id']}').toList();
+      prefs.setStringList('topic_order_$room', _localTopicOrder);
+      setState(() {});
+    }
     return Scaffold(
       key: const ValueKey('home'),
       appBar: AppBar(
@@ -2249,9 +2306,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             )
-          : ListView.separated(
+          : ReorderableListView.builder(
+              buildDefaultDragHandles: false,
               itemCount: shown.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
+              onReorder: reorderTopics,
               itemBuilder: (c, i) {
                 final t = shown[i];
                 final id = t['id'] as String;
@@ -2269,18 +2327,32 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Text('${t['emoji']}', style: const TextStyle(fontSize: 20)),
                 );
                 return Blink(
+                  key: ValueKey('topic_${id}'),
                   active: level >= 2,
                   builder: (context, bt) => Container(
                     color: Color.lerp(
                         Colors.transparent, Colors.redAccent.withValues(alpha: 0.38), bt),
                     child: ListTile(
-                      leading: level >= 1
-                          ? Badge(
-                              label: const Text('!'),
-                              backgroundColor: Colors.redAccent,
-                              child: avatar,
-                            )
-                          : avatar,
+                      leading: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (i >= importantTopics.length)
+                            ReorderableDelayedDragStartListener(
+                              index: i,
+                              child: const Padding(
+                                padding: EdgeInsets.only(right: 5),
+                                child: Icon(Icons.drag_handle, color: Colors.white54),
+                              ),
+                            ),
+                          level >= 1
+                              ? Badge(
+                                  label: const Text('!'),
+                                  backgroundColor: Colors.redAccent,
+                                  child: avatar,
+                                )
+                              : avatar,
+                        ],
+                      ),
                       title: Text(
                         '${t['name']}',
                         style: level >= 1
@@ -3126,7 +3198,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// Resumen corto de un mensaje, para la cita de una respuesta.
   String quoteText(Map<String, dynamic> m) {
-    if (m['_media'] == true) return m['kind'] == 'photo' ? '📷 Foto' : '🎬 Vídeo';
+    if (m['_media'] == true) {
+      if (m['kind'] == 'photo') return '📷 Foto';
+      if (m['kind'] == 'video') return '🎬 Vídeo';
+      return '📄 ${m['file_name'] ?? 'Documento'}';
+    }
     return m['kind'] == 'audio'
         ? '🎙 Audio · ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)}'
         : '${m['body'] ?? ''}';
@@ -3268,33 +3344,34 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _pickAndSendMedia(String kind) async {
+  static const Map<String, String> _mediaMimeTypes = {
+    'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
+    'webp': 'image/webp', 'heic': 'image/heic', 'heif': 'image/heif',
+    'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm',
+    'pdf': 'application/pdf', 'txt': 'text/plain', 'csv': 'text/csv',
+    'rtf': 'application/rtf', 'doc': 'application/msword',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xls': 'application/vnd.ms-excel',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'ppt': 'application/vnd.ms-powerpoint',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'zip': 'application/zip', '7z': 'application/x-7z-compressed',
+  };
+
+  Future<void> _uploadMediaFile(String kind, File file, String filename) async {
     if (_mediaBusy) return;
-    final photo = kind == 'photo';
-    final selectedFile = await openFile(acceptedTypeGroups: [
-      XTypeGroup(
-        label: photo ? 'Imágenes' : 'Vídeos',
-        extensions: photo
-            ? ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
-            : ['mp4', 'mov', 'webm'],
-        mimeTypes: [photo ? 'image/*' : 'video/*'],
-      ),
-    ]);
-    if (selectedFile == null) return;
-    final ext = selectedFile.name.split('.').last.toLowerCase();
-    const mimeTypes = {
-      'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
-      'webp': 'image/webp', 'heic': 'image/heic', 'heif': 'image/heif',
-      'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm',
-    };
-    final mime = mimeTypes[ext];
-    if (mime == null || (photo != mime.startsWith('image/'))) {
+    final ext = filename.split('.').last.toLowerCase();
+    final mime = _mediaMimeTypes[ext];
+    if (mime == null ||
+        (kind == 'photo' && !mime.startsWith('image/')) ||
+        (kind == 'video' && !mime.startsWith('video/')) ||
+        (kind == 'document' && (mime.startsWith('image/') || mime.startsWith('video/')))) {
       snack(context, 'Formato de archivo no compatible');
       return;
     }
-    final file = File(selectedFile.path);
-    if (await file.length() > MediaService.maxFileBytes) {
-      snack(context, 'El archivo supera el máximo de 45 MB');
+    final length = await file.length();
+    if (length <= 0 || length > MediaService.maxFileBytes) {
+      snack(context, 'El archivo debe ocupar menos de 45 MB');
       return;
     }
     setState(() => _mediaBusy = true);
@@ -3302,19 +3379,52 @@ class _ChatScreenState extends State<ChatScreen> {
       final uploaded = await mediaService.upload(
         room: room, deviceId: deviceId, topicId: topicId,
         mediaId: newUuid(), sender: myName, kind: kind, mime: mime, file: file,
+        fileName: filename,
       );
       await _refreshMedia();
       if (mounted) {
+        final label = kind == 'photo' ? 'Foto' : kind == 'video' ? 'Vídeo' : 'Documento';
         snack(context, uploaded
-            ? (photo ? 'Foto enviada' : 'Vídeo enviado')
-            : (photo
-                ? 'Foto guardada en el móvil. Esperando conexión o espacio para subirla.'
-                : 'Vídeo guardado en el móvil. Esperando conexión o espacio para subirlo.'));
+            ? '$label enviado'
+            : '$label guardado en el móvil. Esperando conexión o espacio para subirlo.');
       }
     } catch (e) {
       if (mounted) snack(context, 'No se pudo guardar el archivo para enviarlo: $e');
     } finally {
       if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  Future<void> _pickAndSendMedia(String kind) async {
+    if (_mediaBusy) return;
+    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    final selectedFile = kind == 'document'
+        ? await openFile()
+        : await openFile(acceptedTypeGroups: [
+            XTypeGroup(
+              label: kind == 'photo' ? 'Imágenes' : 'Vídeos',
+              extensions: kind == 'photo'
+                  ? ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
+                  : ['mp4', 'mov', 'webm'],
+              mimeTypes: [kind == 'photo' ? 'image/*' : 'video/*'],
+            ),
+          ]);
+    if (selectedFile == null) return;
+    await _uploadMediaFile(kind, File(selectedFile.path), selectedFile.name);
+  }
+
+  Future<void> _captureMedia(String kind) async {
+    if (_mediaBusy) return;
+    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    try {
+      final picker = ImagePicker();
+      final XFile? captured = kind == 'photo'
+          ? await picker.pickImage(source: ImageSource.camera, imageQuality: 92)
+          : await picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 5));
+      if (captured == null) return;
+      await _uploadMediaFile(kind, File(captured.path), captured.name);
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo abrir la cámara: $e');
     }
   }
 
@@ -3531,6 +3641,58 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _toggleSelect(String id) =>
       setState(() => selected.remove(id) ? null : selected.add(id));
+
+  Future<void> _copySelected() async {
+    final list = msgs.where((m) => selected.contains(m['id']) && m['kind'] == 'text').toList();
+    if (list.isEmpty) {
+      snack(context, 'Selecciona al menos un mensaje de texto para copiar');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(
+      text: list.map((m) => '${m['body'] ?? ''}').join('\n'),
+    ));
+    if (mounted) snack(context, list.length == 1 ? 'Mensaje copiado' : '${list.length} mensajes copiados');
+  }
+
+  Future<void> _editSelected() async {
+    if (selected.length != 1) {
+      snack(context, 'Selecciona un único mensaje tuyo para editarlo');
+      return;
+    }
+    final matches = msgs.where((m) => selected.contains(m['id']));
+    if (matches.isEmpty) return;
+    final message = matches.first;
+    if (message['sender_id'] != deviceId || message['kind'] != 'text') {
+      snack(context, 'Solo puedes editar tus propios mensajes de texto');
+      return;
+    }
+    final controller = TextEditingController(text: '${message['body'] ?? ''}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Editar mensaje'),
+        content: TextField(controller: controller, autofocus: true, minLines: 1, maxLines: 5),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    final edited = controller.text.trim();
+    controller.dispose();
+    if (ok != true || edited.isEmpty || edited == message['body']) return;
+    try {
+      await sb.from('messages').update({'body': edited}).eq('id', message['id']);
+      if (mounted) setState(() {
+        final index = msgs.indexWhere((m) => m['id'] == message['id']);
+        if (index >= 0) msgs[index] = {...msgs[index], 'body': edited};
+        selected.clear();
+      });
+      if (mounted) snack(context, 'Mensaje editado');
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo editar el mensaje: $e');
+    }
+  }
 
   Future<void> _doDelete(List<Map<String, dynamic>> list) async {
     try {
@@ -4001,10 +4163,18 @@ class _ChatScreenState extends State<ChatScreen> {
                     icon: _mediaBusy
                         ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.attach_file),
-                    onSelected: _pickAndSendMedia,
+                    onSelected: (value) {
+                      if (value == 'camera_photo') _captureMedia('photo');
+                      else if (value == 'camera_video') _captureMedia('video');
+                      else _pickAndSendMedia(value);
+                    },
                     itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'photo', child: ListTile(leading: Icon(Icons.image), title: Text('Enviar foto'))),
-                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Enviar vídeo'))),
+                      PopupMenuItem(value: 'camera_photo', child: ListTile(leading: Icon(Icons.photo_camera), title: Text('Hacer foto'))),
+                      PopupMenuItem(value: 'camera_video', child: ListTile(leading: Icon(Icons.videocam), title: Text('Grabar vídeo'))),
+                      PopupMenuDivider(),
+                      PopupMenuItem(value: 'photo', child: ListTile(leading: Icon(Icons.image), title: Text('Elegir foto'))),
+                      PopupMenuItem(value: 'video', child: ListTile(leading: Icon(Icons.video_library), title: Text('Elegir vídeo'))),
+                      PopupMenuItem(value: 'document', child: ListTile(leading: Icon(Icons.insert_drive_file), title: Text('Enviar documento'))),
                     ],
                   ),
                   Expanded(
@@ -4084,6 +4254,17 @@ class _ChatScreenState extends State<ChatScreen> {
                         ..addAll(msgs.map((m) => m['id'] as String));
                     }),
                   ),
+                  IconButton(
+                    tooltip: 'Copiar texto',
+                    icon: const Icon(Icons.copy),
+                    onPressed: _copySelected,
+                  ),
+                  if (selected.length == 1)
+                    IconButton(
+                      tooltip: 'Editar mensaje propio',
+                      icon: const Icon(Icons.edit),
+                      onPressed: _editSelected,
+                    ),
                   IconButton(
                     tooltip: 'Marcar como MUY importante',
                     icon: const Icon(Icons.priority_high, color: Colors.redAccent),
@@ -4274,6 +4455,14 @@ class _MediaBubbleState extends State<MediaBubble> {
         if (mounted) snack(context, 'Este archivo ya no está en la nube y no hay copia local en este móvil.');
         return;
       }
+      if (widget.message['kind'] == 'document') {
+        if (exists) {
+          await OpenFilex.open(file.path);
+        } else if (url != null && url.isNotEmpty) {
+          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        }
+        return;
+      }
       if (widget.message['kind'] == 'photo') {
         if (!mounted) return;
         await showDialog<void>(
@@ -4354,6 +4543,7 @@ class _MediaBubbleState extends State<MediaBubble> {
     final m = widget.message;
     final mine = m['sender_id'] == deviceId;
     final photo = m['kind'] == 'photo';
+    final document = m['kind'] == 'document';
     final url = m['signed_url'] as String?;
     final fileFuture = _file();
     final time = DateTime.parse(m['created_at'] as String).toLocal();
@@ -4377,7 +4567,30 @@ class _MediaBubbleState extends State<MediaBubble> {
                 child: Text('${m['sender_name'] ?? 'Amigo'}',
                   style: const TextStyle(fontSize: 11, color: kAccent, fontWeight: FontWeight.bold)),
               ),
-              ClipRRect(
+              if (document)
+                SizedBox(
+                  width: 240,
+                  child: Row(children: [
+                    const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: Icon(Icons.insert_drive_file, size: 38, color: kAccent),
+                    ),
+                    Expanded(child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          m['file_name']?.toString() ?? 'Documento ${((m['mime_type'] as String?) ?? '').split('/').last.toUpperCase()}',
+                          maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Text(fmtBytes((m['size_bytes'] as num?)?.toInt() ?? 0),
+                          style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                        const Text('Toca para abrir', style: TextStyle(fontSize: 11, color: Colors.white70)),
+                      ],
+                    )),
+                  ]),
+                )
+              else ClipRRect(
                 borderRadius: BorderRadius.circular(9),
                 child: SizedBox(
                   width: 220, height: 170,
@@ -4404,9 +4617,9 @@ class _MediaBubbleState extends State<MediaBubble> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 5, 4, 1),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(photo ? Icons.image : Icons.videocam, size: 13, color: Colors.white60),
+                  Icon(document ? Icons.insert_drive_file : photo ? Icons.image : Icons.videocam, size: 13, color: Colors.white60),
                   const SizedBox(width: 4),
-                  Text(photo ? 'Foto' : 'Vídeo',
+                  Text(document ? 'Documento' : photo ? 'Foto' : 'Vídeo',
                     style: const TextStyle(fontSize: 11, color: Colors.white70)),
                   const SizedBox(width: 8),
                   Text('${p2(time.hour)}:${p2(time.minute)}',
@@ -4476,6 +4689,36 @@ class _BubbleState extends State<Bubble> {
     dur = Duration(milliseconds: (widget.m['duration_ms'] as int?) ?? 0);
     localTick.addListener(_tick);
     requestsNotifier.addListener(_tick);
+    if (isAudio) _bindSharedPlayer();
+  }
+
+  void _bindSharedPlayer() {
+    final p = _sharedChatAudioPlayer;
+    player = p;
+    subs.addAll([
+      p.onPlayerStateChanged.listen((state) {
+        if (!mounted) return;
+        if (_sharedPlayingMessageId == id) {
+          setState(() => playing = state == PlayerState.playing);
+        } else if (playing) {
+          setState(() => playing = false);
+        }
+      }),
+      p.onPositionChanged.listen((value) {
+        if (mounted && _sharedPlayingMessageId == id) setState(() => pos = value);
+      }),
+      p.onDurationChanged.listen((value) {
+        if (mounted && _sharedPlayingMessageId == id && value > Duration.zero) {
+          setState(() => dur = value);
+        }
+      }),
+      p.onPlayerComplete.listen((_) {
+        if (mounted && _sharedPlayingMessageId == id) {
+          setState(() { pos = dur; playing = false; });
+        }
+      }),
+    ]);
+    if (_sharedPlayingMessageId == id) playing = p.state == PlayerState.playing;
   }
 
   @override
@@ -4485,7 +4728,7 @@ class _BubbleState extends State<Bubble> {
     for (final s in subs) {
       s.cancel();
     }
-    player?.dispose();
+    // El reproductor es compartido y debe seguir vivo al salir del tema.
     super.dispose();
   }
 
@@ -4500,37 +4743,20 @@ class _BubbleState extends State<Bubble> {
     if (!mine && !isHeard(id)) addReceipts([id], 'heard_at');
     markHeard([id]);
     setState(() {});
-    if (player == null) {
-      final p = AudioPlayer();
-      player = p;
-      subs.addAll([
-        p.onPlayerStateChanged.listen((s) {
-          if (mounted) setState(() => playing = s == PlayerState.playing);
-        }),
-        p.onPositionChanged.listen((v) {
-          if (mounted) setState(() => pos = v);
-        }),
-        p.onDurationChanged.listen((d) {
-          if (mounted && d > Duration.zero) setState(() => dur = d);
-        }),
-        p.onPlayerComplete.listen((_) {
-          // Mantiene el indicador al 100 % cuando termina el audio.
-          if (mounted) setState(() => pos = dur);
-        }),
-      ]);
-    }
-    final p = player!;
-    if (playing) {
+    final p = _sharedChatAudioPlayer;
+    player = p;
+    if (playing && _sharedPlayingMessageId == id) {
       await p.pause();
-    } else if (p.state == PlayerState.paused) {
+    } else if (_sharedPlayingMessageId == id && p.state == PlayerState.paused) {
       await p.resume();
     } else {
-      // Reinicia el estado/fuente anterior: evita reutilizar una sesión antigua.
+      // Cambia la pista global sin destruir el reproductor al salir de la pantalla.
       await p.stop();
+      _sharedPlayingMessageId = id;
+      if (mounted) setState(() { playing = false; pos = Duration.zero; });
       try {
         await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
       } catch (error) {
-        // Si la copia local todavía no se puede abrir, intenta la copia del servidor.
         if (!hasLocal || url == null) rethrow;
         await p.stop();
         await p.play(UrlSource(url));

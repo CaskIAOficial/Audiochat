@@ -22,14 +22,23 @@ create table if not exists public.media_items (
   topic_id uuid not null,
   sender_device_id text not null,
   sender_name text not null,
-  kind text not null check (kind in ('photo','video')),
+  kind text not null check (kind in ('photo','video','document')),
   object_path text not null unique,
   mime_type text not null,
+  file_name text,
   size_bytes bigint not null check (size_bytes > 0),
   duration_ms integer,
   created_at timestamptz not null default now(),
   remote_deleted_at timestamptz
 );
+-- Conserva el nombre original de los documentos multimedia.
+alter table public.media_items add column if not exists file_name text;
+
+-- Migración idempotente para admitir documentos además de fotos y vídeos.
+alter table public.media_items drop constraint if exists media_items_kind_check;
+alter table public.media_items add constraint media_items_kind_check
+  check (kind in ('photo','video','document'));
+
 create index if not exists media_items_room_topic_created_idx
   on public.media_items (room_hash, topic_id, created_at desc);
 create index if not exists media_items_storage_cleanup_idx
@@ -67,10 +76,15 @@ insert into public.media_config (id) values (true) on conflict (id) do nothing;
 create table if not exists public.media_events (
   id uuid primary key default gen_random_uuid(),
   room_hash text not null references public.media_rooms(room_hash) on delete cascade,
-  event_type text not null check (event_type in ('storage_warning','cleanup_completed','uploads_paused')),
+  event_type text not null check (event_type in ('storage_warning','cleanup_completed','manual_cleanup_completed','uploads_paused')),
   details jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
+-- El borrado manual también emite su propio evento de finalización.
+alter table public.media_events drop constraint if exists media_events_event_type_check;
+alter table public.media_events add constraint media_events_event_type_check
+  check (event_type in ('storage_warning','cleanup_completed','manual_cleanup_completed','uploads_paused'));
+
 create index if not exists media_events_room_created_idx
   on public.media_events (room_hash, created_at desc);
 
@@ -90,7 +104,12 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values (
   'media', 'media', false, 47185920,
   array['image/jpeg','image/png','image/webp','image/heic','image/heif',
-        'video/mp4','video/quicktime','video/webm']
+        'video/mp4','video/quicktime','video/webm',
+        'application/pdf','text/plain','text/csv','application/rtf','application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.ms-powerpoint','application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'application/zip','application/x-7z-compressed']
 )
 on conflict (id) do update set
   public = false,
