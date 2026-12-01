@@ -168,6 +168,9 @@ create policy "descargas confirmadas por participantes" on public.message_downlo
   using (public.audiochat_is_member(room))
   with check (public.audiochat_is_member(room));
 
+-- El bucket de audios deja de ser público: la app genera enlaces firmados de corta duración.
+update storage.buckets set public = false where id = 'audios';
+
 -- Las operaciones de Storage requieren sesión y pertenencia al tema.
 drop policy if exists "subir audios" on storage.objects;
 drop policy if exists "leer audios" on storage.objects;
