@@ -28,20 +28,8 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Invalid API key" }, { status: 401, headers: corsHeaders });
     }
 
-    const authorization = req.headers.get("Authorization") ?? "";
-    const accessToken = authorization.replace(/^Bearer\s+/i, "");
-    if (!accessToken) return Response.json({ error: "Authentication required" }, { status: 401, headers: corsHeaders });
-
-    const admin = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-      { auth: { persistSession: false, autoRefreshToken: false } },
-    );
-    const { data: authData, error: authError } = await admin.auth.getUser(accessToken);
-    if (authError || !authData.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: corsHeaders });
-    const userId = authData.user.id;
-
-    const { room, device_id, token, platform = "android", action = "register", participant_name = "" } = await req.json();
+    const body = await req.json();
+    const { room, device_id, token, platform = "android", action = "register", participant_name = "" } = body;
     if (
       room !== "pinga" ||
       typeof device_id !== "string" || device_id.length < 1 || device_id.length > 200 ||
@@ -52,6 +40,56 @@ Deno.serve(async (req) => {
     ) {
       return Response.json({ error: "Invalid registration data" }, { status: 400, headers: corsHeaders });
     }
+
+    const authorization = req.headers.get("Authorization") ?? "";
+    const accessToken = authorization.replace(/^Bearer\\s+/i, "");
+    const legacyCall = !accessToken || accessToken === suppliedApiKey ||
+      accessToken === legacyAnonKey || accessToken.startsWith("sb_publishable_");
+
+    if (legacyCall) {
+      // Mantiene el registro FCM de v83 durante la transición. Solo se permite
+      // en los dos dispositivos que ya tenían un puesto reservado en la sala.
+      if (action === "claim") {
+        return Response.json({ error: "Sign in to claim this account" }, { status: 401, headers: corsHeaders });
+      }
+      const { data: slot, error: slotError } = await admin.from("room_device_slots")
+        .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
+      if (slotError) throw slotError;
+      if (!slot) return Response.json({ error: "Device is not one of the two registered phones" }, { status: 403, headers: corsHeaders });
+
+      if (action === "unregister") {
+        const { error } = await admin.from("push_tokens")
+          .delete().eq("room", room).eq("device_id", device_id);
+        if (error) throw error;
+        return Response.json({ unregistered: true }, { headers: corsHeaders });
+      }
+
+      const displayName = participant_name.trim();
+      const { data: existing, error: existingError } = await admin.from("push_tokens")
+        .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
+      if (existingError) throw existingError;
+      if (existing) {
+        const update: Record<string, unknown> = {
+          token, platform, updated_at: new Date().toISOString(),
+        };
+        if (displayName) update.participant_name = displayName;
+        const { error } = await admin.from("push_tokens")
+          .update(update).eq("room", room).eq("device_id", device_id);
+        if (error) throw error;
+      } else {
+        const { error } = await admin.from("push_tokens").insert({
+          room, device_id, token, platform,
+          participant_name: displayName || null,
+          updated_at: new Date().toISOString(),
+        });
+        if (error) throw error;
+      }
+      return Response.json({ registered: true, legacy: true }, { headers: corsHeaders });
+    }
+
+    const { data: authData, error: authError } = await admin.auth.getUser(accessToken);
+    if (authError || !authData.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: corsHeaders });
+    const userId = authData.user.id;
 
     if (action === "unregister") {
       const { error } = await admin.from("push_tokens")
