@@ -28,7 +28,7 @@ jobs:
 
       # Acepta las licencias del SDK/NDK que whisper.cpp necesita para compilar.
       - name: Aceptar licencias Android SDK
-        run: yes | sdkmanager --licenses >/dev/null
+        run: yes | flutter doctor --android-licenses
 
       # Genera la carpeta android/ (no hace falta subirla al repositorio)
       - name: Crear proyecto Android
