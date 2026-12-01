@@ -833,6 +833,23 @@ List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
   return selected;
 }
 
+List<Map<String, dynamic>> _latestTwentyPercentPerKind(
+  List<Map<String, dynamic>> rows,
+) {
+  final groups = <String, List<Map<String, dynamic>>>{};
+  for (final row in rows) {
+    final kind = '${row['kind'] ?? 'unknown'}';
+    groups.putIfAbsent(kind, () => <Map<String, dynamic>>[]).add(row);
+  }
+  final selected = <Map<String, dynamic>>[];
+  for (final group in groups.values) {
+    group.sort((a, b) => DateTime.parse('${b['created_at']}')
+        .compareTo(DateTime.parse('${a['created_at']}')));
+    selected.addAll(group.take((group.length * 0.20).ceil()));
+  }
+  return selected;
+}
+
 Future<File> _messageCacheFile(String roomCode) async {
   final base = await getApplicationDocumentsDirectory();
   final key = base64Url.encode(utf8.encode(roomCode));
@@ -2537,7 +2554,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final cached = await persistMessageCache(data);
       if (cached) {
         await ackDownloadedMessages(_restoreMessagesCapped
-            ? _latestTwentyPercentPerKind(raw) : raw);
+            ? _latestRestoreMessagesPerKind(raw) : raw);
         if (_restoreMessagesCapped) {
           _restoreMessagesCapped = false;
           await prefs.setBool('cloud_messages_restore_done_$room', true);
