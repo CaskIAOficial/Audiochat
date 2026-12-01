@@ -2632,6 +2632,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final allItems = <Map<String, dynamic>>[];
       final allEvents = <Map<String, dynamic>>[];
+      var inventorySucceeded = true;
       final seenKey = 'media_events_seen_$room';
       final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
 
@@ -2648,6 +2649,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           allEvents.addAll(((result['events'] as List?) ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map)));
         } catch (e) {
+          inventorySucceeded = false;
           debugPrint('Audiochat multimedia: inventario pendiente: $e');
         }
       }
@@ -2687,7 +2689,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
         }
       }
-      if (_restoreMediaCapped && allRestoreDownloadsSucceeded) {
+      if (_restoreMediaCapped && inventorySucceeded && allRestoreDownloadsSucceeded) {
         _restoredMediaIds = restoreItems.map((item) => '${item['id']}').toSet();
         await prefs.setStringList('cloud_media_restore_ids_$room', _restoredMediaIds.toList());
         _restoreMediaCapped = false;
