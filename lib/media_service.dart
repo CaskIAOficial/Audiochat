@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Cliente independiente para multimedia. No usa ni modifica la conexión
 /// Supabase principal de Audiochat (Famiter).
@@ -120,6 +121,11 @@ class MediaService {
     try {
       final request = await client.postUrl(Uri.parse('$_baseUrl/functions/v1/media-api'));
       request.headers.set('apikey', _publishableKey);
+      final accessToken = Supabase.instance.client.auth.currentSession?.accessToken;
+      if (accessToken == null || accessToken.isEmpty) {
+        throw StateError('Inicia sesión antes de usar el almacenamiento multimedia.');
+      }
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
       request.headers.set('x-audiochat-room', room);
       request.headers.set('x-audiochat-device-id', deviceId);
       final identityPrefs = await SharedPreferences.getInstance();
