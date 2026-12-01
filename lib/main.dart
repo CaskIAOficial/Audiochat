@@ -1047,6 +1047,22 @@ Future<void> _removeLocal(List<Map<String, dynamic>> list) async {
   localTick.value++;
 }
 
+String _audioStoragePath(String value) {
+  final uri = Uri.tryParse(value);
+  if (uri != null) {
+    final marker = '/audios/';
+    final index = uri.path.indexOf(marker);
+    if (index >= 0) return Uri.decodeComponent(uri.path.substring(index + marker.length));
+  }
+  return value;
+}
+
+Future<String> _signedAudioUrl(String value) async {
+  final path = _audioStoragePath(value);
+  final signed = await sb.storage.from('audios').createSignedUrl(path, 3600);
+  return signed;
+}
+
 final _dlQueue = <Map<String, dynamic>>[];
 final _dlQueued = <String>{};
 bool _dlRunning = false;
@@ -1081,7 +1097,8 @@ Future<void> _download(String id, String url) async {
   final client = HttpClient();
   var success = false;
   try {
-    final req = await client.getUrl(Uri.parse(url));
+    final signedUrl = await _signedAudioUrl(url);
+    final req = await client.getUrl(Uri.parse(signedUrl));
     final res = await req.close();
     if (res.statusCode != 200) {
       await res.drain();
@@ -1102,7 +1119,8 @@ Future<void> _download(String id, String url) async {
 Future<bool> _urlAlive(String url) async {
   final client = HttpClient();
   try {
-    final req = await client.headUrl(Uri.parse(url));
+    final signedUrl = await _signedAudioUrl(url);
+    final req = await client.headUrl(Uri.parse(signedUrl));
     final res = await req.close();
     await res.drain();
     return res.statusCode == 200;
@@ -6069,7 +6087,8 @@ class _BubbleState extends State<Bubble> {
       await p.stop();
       _sharedPlayingMessageId = id;
       _sharedPlayingTopicId = widget.m['topic_id'] as String;
-      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
+      final signedUrl = hasLocal ? null : await _signedAudioUrl(url!);
+      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(signedUrl!));
       await p.seek(Duration(milliseconds: savedPosition));
       await p.setPlaybackRate(speed);
       if (mounted) {
@@ -6217,12 +6236,13 @@ class _BubbleState extends State<Bubble> {
       await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
       await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
+      final signedUrl = hasLocal ? null : await _signedAudioUrl(url!);
       try {
-        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
+        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(signedUrl!));
       } catch (error) {
-        if (!hasLocal || url == null) rethrow;
+        if (!hasLocal || signedUrl == null) rethrow;
         await p.stop();
-        await p.play(UrlSource(url));
+        await p.play(UrlSource(signedUrl));
       }
       await p.setPlaybackRate(speed);
     }
