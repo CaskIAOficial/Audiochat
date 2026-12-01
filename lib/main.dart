@@ -836,8 +836,8 @@ Future<File> _messageCacheFile(String roomCode) async {
 Future<void> loadMessageCache(String roomCode) async {
   _cachedRoomCode = roomCode;
   _cachedRoomMessages.clear();
-  _restoreMessagesCapped = !prefs.getBool('cloud_messages_restore_done_$roomCode')!;
-  _restoreMediaCapped = !prefs.getBool('cloud_media_restore_done_$roomCode')!;
+  _restoreMessagesCapped = prefs.getBool('cloud_messages_restore_done_$roomCode') != true;
+  _restoreMediaCapped = prefs.getBool('cloud_media_restore_done_$roomCode') != true;
   if (roomCode.isEmpty) return;
   try {
     final file = await _messageCacheFile(roomCode);
