@@ -26,7 +26,7 @@ async function getRoomMessages(room: string) {
   const rows: any[] = [];
   for (let offset = 0; ; offset += 1000) {
     const { data, error } = await admin.from("messages").select(
-      "id,room,topic_id,sender_id,sender_name,kind,body,audio_url,size_bytes,duration_ms,created_at",
+      "id,room,topic_id,sender_id,sender_name,kind,body,audio_url,size_bytes,duration_ms,created_at,remote_deleted_at",
     ).eq("room", room).order("created_at", { ascending: true }).range(offset, offset + 999);
     if (error) throw error;
     rows.push(...(data ?? []));
@@ -88,7 +88,11 @@ async function cleanRoom(room: string, quotaBytes: number, minimumKeepFraction: 
   const devices = [...new Set((devicesRows ?? []).map((r) => r.device_id as string))];
   if (devices.length < 2) return { room, skipped: "waiting_for_both_devices" };
 
-  const rows = await getRoomMessages(room);
+  const rows = (await getRoomMessages(room)).filter((row) =>
+    row.remote_deleted_at == null &&
+    ((row.kind === "text" && row.body != null) ||
+     (row.kind === "audio" && row.audio_url != null))
+  );
   const total = rows.reduce((sum, row) => sum + sizeOf(row), 0);
   if (!rows.length || total <= 0) return { room, before_bytes: total, deleted: 0 };
 
