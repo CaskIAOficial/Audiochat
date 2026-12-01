@@ -808,6 +808,8 @@ final Map<String, Map<String, dynamic>> _cachedRoomMessages = {};
 String? _cachedRoomCode;
 bool _restoreMessagesCapped = false;
 bool _restoreMediaCapped = false;
+DateTime? _messageRestoreCutoff;
+DateTime? _mediaRestoreCutoff;
 
 List<Map<String, dynamic>> _latestTwentyPercentPerKind(
   List<Map<String, dynamic>> rows,
@@ -838,6 +840,20 @@ Future<void> loadMessageCache(String roomCode) async {
   _cachedRoomMessages.clear();
   _restoreMessagesCapped = prefs.getBool('cloud_messages_restore_done_$roomCode') != true;
   _restoreMediaCapped = prefs.getBool('cloud_media_restore_done_$roomCode') != true;
+  final messageCutoff = prefs.getString('cloud_messages_restore_cutoff_$roomCode');
+  final mediaCutoff = prefs.getString('cloud_media_restore_cutoff_$roomCode');
+  _messageRestoreCutoff = messageCutoff == null ? null : DateTime.tryParse(messageCutoff);
+  _mediaRestoreCutoff = mediaCutoff == null ? null : DateTime.tryParse(mediaCutoff);
+  if (_restoreMessagesCapped && _messageRestoreCutoff == null) {
+    _messageRestoreCutoff = DateTime.now().toUtc();
+    await prefs.setString('cloud_messages_restore_cutoff_$roomCode',
+        _messageRestoreCutoff!.toIso8601String());
+  }
+  if (_restoreMediaCapped && _mediaRestoreCutoff == null) {
+    _mediaRestoreCutoff = DateTime.now().toUtc();
+    await prefs.setString('cloud_media_restore_cutoff_$roomCode',
+        _mediaRestoreCutoff!.toIso8601String());
+  }
   if (roomCode.isEmpty) return;
   try {
     final file = await _messageCacheFile(roomCode);
@@ -859,7 +875,14 @@ List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) 
   final merged = <String, Map<String, dynamic>>{};
   final restoreRows = _restoreMessagesCapped
       ? _latestTwentyPercentPerKind(remote)
-      : remote;
+      : (_messageRestoreCutoff == null
+          ? remote
+          : remote.where((row) {
+              final id = '${row['id']}';
+              final created = DateTime.tryParse('${row['created_at']}');
+              return _cachedRoomMessages.containsKey(id) ||
+                  (created != null && !created.isBefore(_messageRestoreCutoff!));
+            }).toList());
   for (final row in restoreRows) {
     final copy = Map<String, dynamic>.from(row)..remove('_local_cache_only');
     merged['${row['id']}'] = copy;
@@ -2626,7 +2649,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       final restoreItems = _restoreMediaCapped
           ? _latestTwentyPercentPerKind(allItems)
-          : allItems;
+          : (_mediaRestoreCutoff == null
+              ? allItems
+              : allItems.where((item) {
+                  final created = DateTime.tryParse('${item['created_at']}');
+                  return created != null && !created.isBefore(_mediaRestoreCutoff!);
+                }).toList());
       if (isInitialRestore && mounted) {
         setState(() => restoreTotal = restoreItems.length);
       }
