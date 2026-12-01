@@ -848,6 +848,17 @@ List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
   final groups = <String, List<Map<String, dynamic>>>{};
   for (final row in rows) {
     final kind = '${row['kind'] ?? 'unknown'}';
+    final id = row['id']?.toString() ?? '';
+    if (kind == 'text' &&
+        row['body'] == null &&
+        _cachedRoomMessages[id]?['body'] == null) {
+      continue;
+    }
+    if (kind == 'audio' &&
+        row['audio_url'] == null &&
+        !localIds.contains(id)) {
+      continue;
+    }
     groups.putIfAbsent(kind, () => <Map<String, dynamic>>[]).add(row);
   }
   final selected = <Map<String, dynamic>>[];
