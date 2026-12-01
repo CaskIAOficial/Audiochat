@@ -3275,35 +3275,33 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic>? replyTo; // mensaje al que se está respondiendo
   bool _buzzSending = false;
   final _keys = <String, GlobalKey>{}; // para saltar a un mensaje concreto
+  final _mediaReplyCache = <String, Map<String, dynamic>>{};
   String? _hlId; // mensaje resaltado un momento
 
   String get topicId => widget.topic['id'] as String;
 
   /// Resumen corto de un mensaje, para la cita de una respuesta.
-  String? encodeReplyTarget(Map<String, dynamic>? message) {
-  if (message == null) return null;
-  if (message['_media'] == true) {
-    final snapshot = {
-      'id': message['id'],
-      'sender': message['sender_id'],
-      'sender_name': message['sender_name'],
-      'preview': quoteText(message),
-    };
-    return 'media-reply:${base64Url.encode(utf8.encode(jsonEncode(snapshot)))}';
-  }
-  return message['id'] as String?;
-}
+  String? encodeReplyTarget(Map<String, dynamic>? message) =>
+      message?['id'] as String?;
 
-Map<String, dynamic>? decodeMediaReply(String? value) {
-  if (value == null || !value.startsWith('media-reply:')) return null;
-  try {
-    return Map<String, dynamic>.from(
-      jsonDecode(utf8.decode(base64Url.decode(value.substring('media-reply:'.length)))) as Map,
-    );
-  } catch (_) {
-    return null;
+  Future<void> _loadMediaReplyDetails(List<Map<String, dynamic>> messages) async {
+    final mediaIds = messages
+        .map((m) => m['reply_to']?.toString())
+        .whereType<String>()
+        .where((id) => !_mediaReplyCache.containsKey(id) &&
+            !msgs.any((m) => m['id'] == id) &&
+            !mediaMsgs.any((m) => m['id'] == id))
+        .toSet();
+    for (final id in mediaIds) {
+      try {
+        final item = await mediaService.getItem(
+          room: room, deviceId: deviceId, mediaId: id,
+        );
+        if (item != null) _mediaReplyCache[id] = item;
+      } catch (_) {}
+    }
+    if (mounted && mediaIds.isNotEmpty) setState(() {});
   }
-}
 
 String quoteText(Map<String, dynamic> m) {
     if (m['_media'] == true) {
@@ -3377,6 +3375,7 @@ String quoteText(Map<String, dynamic> m) {
               .map((m) => m['id'] as String),
           'heard_at');
       setState(() => msgs = s);
+      unawaited(_loadMediaReplyDetails(s));
     });
   }
 
@@ -4570,8 +4569,16 @@ String quoteText(Map<String, dynamic> m) {
                             final id = m['id'] as String;
                             final isPend = m['_pending'] == true;
                             final rid = m['reply_to'] as String?;
-                            final mediaReply = decodeMediaReply(rid);
-                            final orig = rid == null || mediaReply != null
+                            Map<String, dynamic>? mediaReply = _mediaReplyCache[rid];
+                            if (mediaReply == null && rid != null) {
+                              for (final item in mediaMsgs) {
+                                if (item['id'] == rid) {
+                                  mediaReply = item;
+                                  break;
+                                }
+                              }
+                            }
+                            final orig = rid == null
                                 ? null
                                 : msgs.cast<Map<String, dynamic>?>().firstWhere(
                                     (x) => x!['id'] == rid,
@@ -4593,8 +4600,8 @@ String quoteText(Map<String, dynamic> m) {
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
-                                      ? (mediaReply['sender'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
-                                          mediaReply['preview'] as String)
+                                      ? (mediaReply['sender_device_id'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                          quoteText({...mediaReply, '_media': true}))
                                       : (orig == null
                                           ? ('', 'Mensaje eliminado')
                                           : (orig['sender_id'] == deviceId

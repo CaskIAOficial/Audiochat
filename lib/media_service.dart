@@ -157,6 +157,18 @@ class MediaService {
   Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
       _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
 
+  Future<Map<String, dynamic>?> getItem({
+    required String room,
+    required String deviceId,
+    required String mediaId,
+  }) async {
+    final result = await _request(
+      action: 'get_item', room: room, deviceId: deviceId, mediaId: mediaId,
+    );
+    final item = result['item'];
+    return item is Map ? Map<String, dynamic>.from(item) : null;
+  }
+
   Future<void> moveToTopic({
     required String room,
     required String deviceId,

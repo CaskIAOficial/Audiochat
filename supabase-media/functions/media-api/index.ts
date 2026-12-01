@@ -279,6 +279,18 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (action === "get_item") {
+      const mediaId = req.headers.get("x-audiochat-media-id") ?? "";
+      if (!/^[0-9a-f-]{36}$/i.test(mediaId)) {
+        return json({ error: "Archivo no válido" }, 400);
+      }
+      const { data: item, error } = await admin.from("media_items")
+        .select("id,topic_id,sender_device_id,sender_name,kind,file_name,mime_type")
+        .eq("room_hash", roomHash).eq("id", mediaId).maybeSingle();
+      if (error) throw error;
+      return json({ item: item ?? null });
+    }
+
     if (action === "move_topic") {
       const fromTopicId = req.headers.get("x-audiochat-topic-id") ?? "";
       const toTopicId = req.headers.get("x-audiochat-to-topic-id") ?? "";
