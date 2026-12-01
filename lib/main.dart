@@ -35,6 +35,7 @@ final mediaService = MediaService.instance;
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 String? _sharedPlayingMessageId;
+String? _sharedPlayingTopicId;
 bool _restoringSavedPlayback = false;
 String? _restoreAttemptedId;
 int _lastPlaybackWriteMs = 0;
@@ -582,9 +583,10 @@ bool isHeard(String id) => _heard.contains(id) && !_unheardOverrides.contains(id
 void markHeard(Iterable<String> ids) {
   final values = ids.toSet();
   final before = _heard.length;
+  final hadOverrides = values.any(_unheardOverrides.contains);
   _heard.addAll(values);
   _unheardOverrides.removeAll(values);
-  if (_heard.length != before || values.any((id) => !_unheardOverrides.contains(id))) {
+  if (_heard.length != before || hadOverrides) {
     var list = _heard.toList();
     if (list.length > 3000) list = list.sublist(list.length - 3000);
     prefs.setStringList('heard', list);
@@ -621,7 +623,7 @@ Future<void> _saveSharedPlaybackPosition({
   try {
     final current = position ?? await _sharedChatAudioPlayer.getCurrentPosition() ?? Duration.zero;
     await prefs.setString(_savedPlaybackIdKey, id);
-    await prefs.setString(_savedPlaybackTopicKey, openTopicId ?? prefs.getString(_savedPlaybackTopicKey) ?? '');
+    await prefs.setString(_savedPlaybackTopicKey, _sharedPlayingTopicId ?? prefs.getString(_savedPlaybackTopicKey) ?? '');
     await prefs.setInt(_savedPlaybackPositionKey, current.inMilliseconds);
   } catch (e) {
     debugPrint('Audiochat: no se pudo guardar la posición del audio: $e');
@@ -4807,6 +4809,7 @@ class _BubbleState extends State<Bubble> {
       if (!hasLocal && (url == null || url.isEmpty)) return;
       await p.stop();
       _sharedPlayingMessageId = id;
+      _sharedPlayingTopicId = widget.m['topic_id'] as String;
       await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
       await p.seek(Duration(milliseconds: savedPosition));
       await p.setPlaybackRate(speed);
@@ -4819,6 +4822,7 @@ class _BubbleState extends State<Bubble> {
       debugPrint('Audiochat: audio restaurado desde ${savedPosition} ms');
     } catch (e) {
       _sharedPlayingMessageId = null;
+      _sharedPlayingTopicId = null;
       debugPrint('Audiochat: no se pudo restaurar el audio: $e');
     } finally {
       _restoringSavedPlayback = false;
@@ -4852,6 +4856,7 @@ class _BubbleState extends State<Bubble> {
         if (_sharedPlayingMessageId == id) {
           if (mounted) setState(() { pos = dur; playing = false; });
           _sharedPlayingMessageId = null;
+          _sharedPlayingTopicId = null;
           unawaited(_clearSavedPlayback());
         }
       }),
@@ -4896,6 +4901,7 @@ class _BubbleState extends State<Bubble> {
       }
       await p.stop();
       _sharedPlayingMessageId = id;
+      _sharedPlayingTopicId = widget.m['topic_id'] as String;
       _restoreAttemptedId = null;
       await prefs.setString(_savedPlaybackIdKey, id);
       await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
