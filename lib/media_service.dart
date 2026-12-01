@@ -122,6 +122,9 @@ class MediaService {
       request.headers.set('apikey', _publishableKey);
       request.headers.set('x-audiochat-room', room);
       request.headers.set('x-audiochat-device-id', deviceId);
+      final identityPrefs = await SharedPreferences.getInstance();
+      final participantName = identityPrefs.getString('name') ?? '';
+      if (participantName.isNotEmpty) request.headers.set('x-audiochat-sender', participantName);
       request.headers.set('x-audiochat-action', action);
       if (topicId != null) request.headers.set('x-audiochat-topic-id', topicId);
       if (toTopicId != null) request.headers.set('x-audiochat-to-topic-id', toTopicId);
