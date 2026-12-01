@@ -2812,20 +2812,171 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _showChangelog() {
     const versions = <(String, List<String>)>[
-      ('v80', [
-        'Al mover un audio, desaparece del tema anterior y se avisa en el tema nuevo.',
-        'Si el destinatario ya lo escuchó, recibe el aviso de que se ha movido, sin volver a marcarlo como pendiente.',
-        'Si aún no lo escuchó, conserva el estado de no escuchado y la notificación cambia al tema nuevo.',
-        'Panel de emojis estilo WhatsApp: puedes insertar varios seguidos sin cerrar el panel y volver al teclado con una X.',
-        'Reproductor compacto al volver a la lista de temas, con pausa, avance, retroceso y cerrar.',
-        'Controles de reproducción en la notificación de Android.',
-        'Historial acumulado de novedades en Ajustes.',
+      ('v80 · En preparación', [
+        'Mover audios entre temas y avisar al destinatario en el tema nuevo; retirar el aviso del tema anterior.',
+        'Al mover un audio ya escuchado, informar del cambio sin volver a marcarlo como no escuchado. Si estaba pendiente, conservar ese estado.',
+        'Panel de emojis estilo WhatsApp: insertar varios emojis seguidos y volver al teclado con la X.',
+        'Mini reproductor en la lista de temas con pausa, avance y retroceso de 10 segundos y botón para cerrarlo.',
+        'Controles de reproducción en la notificación persistente de Android.',
+        'Mostrar el tiempo transcurrido y la duración total en la burbuja, el mini reproductor y la notificación.',
+        'Historial de novedades acumulado en Ajustes. Esta versión aún debe compilarse, integrarse y publicarse para aparecer como actualización.',
       ]),
       ('v79', [
-        'Reanudar audios desde la posición guardada después de cerrar la aplicación.',
-        'Marcar audios recibidos como no escuchados solo en este móvil.',
-        'Mover mensajes y archivos entre temas y responder a archivos deslizando.',
-        'Audios no escuchados más visibles y botón de emojis junto al cuadro de escritura.',
+        'Marcar audios recibidos como NO ESCUCHADO en este móvil, sin cambiar el recibo del otro participante.',
+        'Etiqueta roja NO ESCUCHADO para localizar fácilmente los audios pendientes.',
+        'Guardar audio, tema y posición para reanudar después de cerrar completamente la aplicación.',
+        'Abrir al reiniciar el tema que contiene el audio pendiente.',
+        'Mover mensajes entre temas, incluidos fotos, vídeos y documentos, conservando sus archivos y copias locales.',
+        'Responder a fotos, vídeos y documentos deslizando sobre ellos.',
+        'Botón de emojis junto al botón de adjuntar archivos e inserción en la posición del cursor.',
+      ]),
+      ('v78', [
+        'Copiar mensajes propios y recibidos; editar mensajes propios.',
+        'Reordenar los temas localmente a gusto de cada dispositivo.',
+        'Seguir escuchando un audio al salir de la pantalla del tema.',
+        'Mejoras en la comprobación automática de actualizaciones.',
+        'Avisos cuando un archivo supera el tamaño permitido.',
+        'Capturar y enviar fotos con la cámara y enviar documentos.',
+        'Ampliación del servicio multimedia y su estructura para admitir documentos.',
+      ]),
+      ('v77', [
+        'Añadir en Ajustes la opción para borrar fotos y vídeos de la nube.',
+        'Pedir dos confirmaciones antes del borrado.',
+        'Conservar las copias descargadas en los dos móviles y la cola local de archivos pendientes.',
+        'Mantener los mensajes en el chat aunque se eliminen las copias remotas.',
+      ]),
+      ('v76', [
+        'Añadir envío de fotos y vídeos mediante un servicio multimedia separado.',
+        'Descargar automáticamente los archivos y conservar una copia local en cada móvil.',
+        'Abrir primero la copia local y ofrecer visor de fotos y reproductor de vídeo.',
+        'Mostrar el uso del almacenamiento multimedia por separado.',
+        'Limpiar la nube al alcanzar el 90 % después del aviso; eliminar archivos antiguos hasta liberar aproximadamente la mitad del espacio utilizado.',
+        'La limpieza solo puede borrar archivos confirmados como descargados en ambos móviles; nunca borra las copias locales.',
+      ]),
+      ('v75', [
+        'Evitar que los mensajes ya notificados por FCM vuelvan a generar avisos duplicados al abrir o reanudar la aplicación.',
+        'Guardar los identificadores de notificaciones presentadas para reconocer mensajes ya avisados.',
+        'Dentro de la aplicación, silenciar solo el tema que está abierto; los demás temas siguen notificando.',
+        'En segundo plano o con la aplicación cerrada, mantener la recepción de notificaciones.',
+      ]),
+      ('v74', [
+        'Agrupar los avisos normales por tema en una notificación resumen con contador.',
+        'Mantener separados los avisos especiales Zumbador, Importante y MUY IMPORTANTE.',
+        'Corregir el actualizador para consultar versiones publicadas reales y no confundir números internos de compilación con versiones de la aplicación.',
+        'Al no haber una actualización disponible, mostrar la versión instalada; conservar los datos al actualizar.',
+      ]),
+      ('v72', [
+        'Permitir elegir los tonos desde los ajustes de canales de notificación de Android.',
+        'Mostrar un asistente inicial para configurar Mensajes normales, Zumbador, Importante y MUY IMPORTANTE.',
+        'Añadir acceso desde Ajustes para cambiar los tonos posteriormente.',
+        'Respetar la selección de tonos guardada por Android en cada dispositivo.',
+      ]),
+      ('v70', [
+        'Corregir la reproducción de sonido de las notificaciones especiales usando mensajes FCM de datos y notificaciones locales.',
+        'Mantener los avisos normales en su flujo habitual y evitar cambios en la navegación de las notificaciones.',
+      ]),
+      ('v67', [
+        'Separar los sonidos de Zumbador, Tema Importante y mensajes MUY IMPORTANTES.',
+        'Generar tonos distintos para cada tipo de aviso.',
+        'Distinguir los mensajes marcados como muy importantes de los mensajes enviados dentro del tema Importante.',
+      ]),
+      ('v65', [
+        'Corregir canales Android de alertas urgentes que podían quedarse silenciosos por la configuración inmutable de canales antiguos.',
+        'Crear canales versionados nuevos para recuperar los tonos de Zumbador e Importante sin alterar el canal normal.',
+      ]),
+      ('v63', [
+        'Recuperar la entrega fiable de notificaciones cuando Android mantiene la aplicación en segundo plano o cerrada.',
+        'Conservar los datos del tema, tipo e identificador para dirigir el aviso al chat correcto.',
+        'Evitar que el handler de segundo plano cree una segunda notificación si Android ya ha mostrado la de FCM.',
+      ]),
+      ('v61', [
+        'Añadir el botón Zumbador en la barra superior del tema.',
+        'Incorporar avisos independientes para Zumbador y MUY IMPORTANTE, con canales y tonos propios.',
+        'Hacer que el tema Importante utilice siempre su aviso prioritario.',
+        'Permitir marcar como muy importante un mensaje ya enviado y probar los avisos desde el probador web.',
+      ]),
+      ('v60', [
+        'Corregir la barra de progreso del audio para que permanezca al 100 % cuando termina la reproducción.',
+        'Al volver a reproducir, reiniciar el audio desde el principio.',
+      ]),
+      ('v58', [
+        'Corregir la reproducción de audios propios reiniciando el reproductor antes de cargar otra fuente y usando la URL remota como alternativa si falla la copia local.',
+        'Mostrar en gris el progreso de audios no escuchados y usar el color del tema al escucharlos o reproducirlos.',
+        'Agrupar las notificaciones por tema con un contador de mensajes nuevos.',
+        'Al entrar en un tema, limpiar su contador y retirar su notificación.',
+      ]),
+      ('v55', [
+        'Simplificar la grabación del probador web: un toque para iniciar y otro para detener y enviar.',
+        'Evitar inicios duplicados y detener el micrófono correctamente al terminar o si ocurre un error.',
+      ]),
+      ('v53', [
+        'Mejorar las notas de voz al estilo WhatsApp: pausar y reanudar la grabación.',
+        'Mostrar una preescucha al detener, con opciones para escuchar, descartar o enviar.',
+        'Enviar la grabación como un único mensaje de audio.',
+      ]),
+      ('v50', [
+        'Añadir la opción protegida Borrar todos los datos en Ajustes, con dos confirmaciones.',
+        'Restringir el borrado completo al dispositivo autorizado y limpiar también los datos locales del dispositivo que lo ejecuta.',
+        'Agrupar notificaciones por tema en Android.',
+        'Añadir la función segura de reinicio de datos en el servidor.',
+      ]),
+      ('v48', [
+        'Mostrar el nombre del tema en el título de las notificaciones.',
+        'Incluir remitente y vista previa en mensajes de texto e identificar claramente los mensajes de voz.',
+        'Marcar visualmente los mensajes importantes y evitar avisos duplicados en primer plano.',
+      ]),
+      ('v46', [
+        'Incorporar la infraestructura de notificaciones push con Firebase Cloud Messaging.',
+        'Registrar y renovar los tokens de cada dispositivo y gestionar el registro al entrar o salir de una sala.',
+        'Añadir el envío seguro de avisos desde Supabase mediante funciones de servidor.',
+      ]),
+      ('v39', [
+        'Versión histórica publicada antes de la etapa de cambios documentada en este registro. La publicación no conserva una lista verificable de novedades.',
+      ]),
+      ('v37', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios; se evita atribuirle funciones sin confirmación.',
+      ]),
+      ('v22', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v21', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v20', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v19', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v15', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v14', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v13', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v12', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v11', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v8', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v7', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v6', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v5', [
+        'Versión histórica publicada. No se ha recuperado una descripción fiable de sus cambios.',
+      ]),
+      ('v4', [
+        'Primera etapa de publicaciones conservadas en el repositorio. No se ha recuperado una lista fiable de cambios de esta versión.',
       ]),
     ];
     showDialog<void>(context: context, builder: (c) => AlertDialog(
