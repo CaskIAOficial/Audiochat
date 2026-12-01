@@ -28,6 +28,8 @@ const _supabaseKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 const _buildNumber = int.fromEnvironment('BUILD_NUMBER', defaultValue: 0);
 const _releasesApi =
     'https://api.github.com/repos/CaskIAOficial/Audiochat/releases/latest';
+// Versión disponible en GitHub; null cuando el móvil ya está actualizado.
+final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
@@ -1369,6 +1371,7 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
     final latest =
         int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (latest <= _buildNumber) {
+      _availableUpdateVersion.value = null;
       if (!silent) snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
       return;
     }
@@ -1378,6 +1381,8 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
       if (!silent) snack(context, 'Hay versión nueva pero aún no tiene APK');
       return;
     }
+    // Solo avisar cuando la release ya incluye el APK descargable.
+    _availableUpdateVersion.value = latest;
     final url = apk.first['browser_download_url'] as String;
     final ok = await showDialog<bool>(
       context: context,
@@ -1882,6 +1887,57 @@ class _MiniPlayerBar extends StatelessWidget {
     },
   );
 }
+
+// Indicador rojo parpadeante de actualización pendiente.
+class _BlinkingUpdateAlert extends StatefulWidget {
+  const _BlinkingUpdateAlert({super.key});
+  @override
+  State<_BlinkingUpdateAlert> createState() => _BlinkingUpdateAlertState();
+}
+
+class _BlinkingUpdateAlertState extends State<_BlinkingUpdateAlert>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+    lowerBound: 0.25,
+    upperBound: 1,
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _controller,
+    child: Container(
+      width: 21,
+      height: 21,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+      child: const Text('!', style: TextStyle(
+        color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15, height: 1,
+      )),
+    ),
+  );
+}
+
+Widget _updateAlertLeading(IconData icon) => ValueListenableBuilder<int?>(
+  valueListenable: _availableUpdateVersion,
+  builder: (context, version, _) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon),
+      if (version != null) ...[
+        const SizedBox(width: 7),
+        const _BlinkingUpdateAlert(),
+      ],
+    ],
+  ),
+);
 
 // ───────────────────────── Lista de temas ─────────────────────────
 
@@ -2538,7 +2594,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         actions: [
           IconButton(
             tooltip: 'Ajustes',
-            icon: const Icon(Icons.settings),
+            icon: ValueListenableBuilder<int?>(
+              valueListenable: _availableUpdateVersion,
+              builder: (context, version, _) => Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  const Icon(Icons.settings),
+                  if (version != null)
+                    const Positioned(right: -7, top: -7, child: _BlinkingUpdateAlert()),
+                ],
+              ),
+            ),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -2818,6 +2884,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _showChangelog() {
     const versions = <(String, List<String>)>[
+      ('v81 · En preparación', [
+        'Título de compilación: Audiochat v81: correcciones del reproductor y avisos de actualización.',
+        'Corregir el botón Pausar/Reproducir de la notificación de Android y dejar únicamente ese control; eliminar avanzar y retroceder 10 segundos.',
+        'Al cerrar completamente Audiochat y abrirlo de nuevo, entrar en la pantalla principal sin restaurar el chat ni reanudar el audio de la sesión anterior. Mantener el reproductor al pasar a segundo plano.',
+        'Mostrar una exclamación roja parpadeante junto al engranaje de Ajustes y junto a Buscar actualización mientras haya una nueva versión con APK disponible; retirar los avisos cuando la versión instalada esté al día.',
+      ]),
       ('v80 · En preparación', [
         'Título de compilación: Audiochat v80: avisos al mover audios, emojis y reproductor.',
         'Mover audios entre temas y avisar al destinatario en el tema nuevo; retirar el aviso del tema anterior.',
@@ -3450,7 +3522,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           ListTile(
-            leading: const Icon(Icons.system_update),
+            leading: _updateAlertLeading(Icons.system_update),
             title: const Text('Buscar actualización'),
             subtitle: Text('Versión $_buildNumber'),
             onTap: () => checkUpdate(context),
