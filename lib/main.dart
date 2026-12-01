@@ -169,6 +169,13 @@ SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
 String get myName => prefs.getString('name') ?? '';
 
+bool isMineMessage(Map<String, dynamic> message) {
+  final userId = sb.auth.currentUser?.id;
+  final senderUserId = message['sender_user_id']?.toString();
+  return (userId != null && senderUserId == userId) ||
+      message['sender_id'] == deviceId;
+}
+
 @pragma('vm:entry-point')
 Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -497,7 +504,7 @@ bool isImportantTopic(Map<String, dynamic> t) =>
 /// Nivel de aviso de un tema: 0 nada, 1 con "!", 2 con "!" parpadeando en rojo.
 (int, String) topicAlert(Map<String, dynamic> topic, List<Map<String, dynamic>> msgs) {
   final unheard =
-      msgs.where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String)).toList();
+      msgs.where((m) => !isMineMessage(m) && !isHeard(m['id'] as String)).toList();
   if (unheard.any((m) => m['important'] == true)) {
     return (2, '❗ Mensaje MUY IMPORTANTE sin escuchar');
   }
@@ -2754,7 +2761,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           !seen.contains(m['id']) &&
           !_wasNotifiedByPush(m['id'].toString()))) {
         if ((!_firebaseReady || _appInForeground) &&
-            m['sender_id'] != deviceId &&
+            !isMineMessage(m) &&
             m['topic_id'] != openTopicId &&
             m['important'] != true &&
             !topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))) {
@@ -2791,7 +2798,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final isSpecial = m['important'] == true ||
             (topicRows.isNotEmpty && isImportantTopic(topicRows.first));
         if (isSpecial &&
-            m['sender_id'] != deviceId &&
+            !isMineMessage(m) &&
             !_impSeen.contains(mid) &&
             !_wasNotifiedByPush(mid)) {
           _impSeen.add(mid);
@@ -3171,12 +3178,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final id = t['id'] as String;
                 final msgs = messages.where((m) => m['topic_id'] == id).toList();
                 final unread = msgs
-                    .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+                    .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
                     .length;
                 final last = msgs.isEmpty ? null : msgs.last;
                 final preview = last == null
                     ? 'Sin mensajes todavía'
-                    : '${last['sender_id'] == deviceId ? 'Tú' : last['sender_name']}: '
+                    : '${isMineMessage(last) ? 'Tú' : last['sender_name']}: '
                         '${last['kind'] == 'audio' ? '🎤 Audio' : last['body'] ?? ''}';
                 final (level, alertText) = topicAlert(t, msgs);
                 final avatar = CircleAvatar(
@@ -4384,7 +4391,7 @@ String quoteText(Map<String, dynamic> m) {
       // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
       markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
       // Avisa al otro de que has visto sus mensajes (y leído sus textos)
-      final theirs = s.where((m) => m['sender_id'] != deviceId);
+      final theirs = s.where((m) => !isMineMessage(m));
       addReceipts(
           theirs.where((m) => m.containsKey('seen_at') && m['seen_at'] == null)
               .map((m) => m['id'] as String),
@@ -4782,7 +4789,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            m['sender_id'] != deviceId)
+            !isMineMessage(m))
         .map((m) => m['id'] as String)
         .toList();
     if (ids.isEmpty) return;
@@ -4914,7 +4921,7 @@ String quoteText(Map<String, dynamic> m) {
     final matches = msgs.where((m) => selected.contains(m['id']));
     if (matches.isEmpty) return;
     final message = matches.first;
-    if (message['sender_id'] != deviceId || message['kind'] != 'text') {
+    if (!isMineMessage(message) || message['kind'] != 'text') {
       snack(context, 'Solo puedes editar tus propios mensajes de texto');
       return;
     }
@@ -4981,7 +4988,7 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _toggleImportant() async {
     final mine = msgs
-        .where((m) => selected.contains(m['id']) && m['sender_id'] == deviceId)
+        .where((m) => selected.contains(m['id']) && isMineMessage(m))
         .toList();
     if (mine.isEmpty) {
       snack(context, 'Solo puedes marcar como importantes tus propios mensajes');
@@ -5026,7 +5033,7 @@ String quoteText(Map<String, dynamic> m) {
   }
 
   int _firstUnheardIndex() => msgs.indexWhere(
-      (m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String));
+      (m) => !isMineMessage(m) && !isHeard(m['id'] as String));
 
   /// Va al audio más antiguo que no has escuchado, para seguir desde ahí.
   Future<void> _goFirstUnheard() async {
@@ -5104,7 +5111,7 @@ String quoteText(Map<String, dynamic> m) {
                     }),
                     title: Text(
                       '🎤 ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)} · '
-                      '${m['sender_id'] == deviceId ? 'Tú' : m['sender_name']}',
+                      '${isMineMessage(m) ? 'Tú' : m['sender_name']}',
                     ),
                     subtitle: Text(() {
                       final t = DateTime.parse(m['created_at'] as String).toLocal();
@@ -5316,7 +5323,7 @@ String quoteText(Map<String, dynamic> m) {
   /// Franja "Respondiendo a…" encima de la caja de escribir.
   Widget _replyStrip() {
     final r = replyTo!;
-    final who = r['sender_id'] == deviceId ? 'Tú' : '${r['sender_name']}';
+    final who = isMineMessage(r) ? 'Tú' : '${r['sender_name']}';
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
@@ -5523,12 +5530,13 @@ String quoteText(Map<String, dynamic> m) {
     final mediaRows = mediaMsgs.map((m) => {
       ...m,
       'sender_id': m['sender_device_id'],
+      'sender_user_id': m['sender_user_id'],
       '_media': true,
     }).toList();
     final all = [...view, ...extra, ...mediaRows]
       ..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
     final unheardList = msgs
-        .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+        .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
         .toList();
     final unheardCount = unheardList.length;
     final anyImpUnheard = unheardList.any((m) => m['important'] == true);
@@ -5536,7 +5544,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            m['sender_id'] != deviceId)
+            !isMineMessage(m))
         .map((m) => m['id'] as String)
         .toList();
     return PopScope(
@@ -5693,11 +5701,11 @@ String quoteText(Map<String, dynamic> m) {
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
-                                      ? (mediaReply['sender_device_id'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                      ? (isMineMessage({'sender_id': mediaReply['sender_device_id'], 'sender_user_id': mediaReply['sender_user_id']}) ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
                                           quoteText({...mediaReply, '_media': true}))
                                       : (orig == null
                                           ? ('', 'Mensaje eliminado')
-                                          : (orig['sender_id'] == deviceId
+                                          : (isMineMessage(orig)
                                               ? 'Tú'
                                               : '${orig['sender_name']}',
                                               quoteText(orig))),
@@ -5890,7 +5898,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   @override
   Widget build(BuildContext context) {
     final m = widget.message;
-    final mine = m['sender_id'] == deviceId;
+    final mine = isMineMessage(m);
     final photo = m['kind'] == 'photo';
     final document = m['kind'] == 'document';
     final url = m['signed_url'] as String?;
@@ -6047,7 +6055,7 @@ class _BubbleState extends State<Bubble> {
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
-  bool get mine => widget.m['sender_id'] == deviceId;
+  bool get mine => widget.isMineMessage(m);
 
   void _tick() {
     if (mounted) setState(() {});
