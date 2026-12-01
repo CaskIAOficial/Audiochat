@@ -73,6 +73,17 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Esta cuenta no está vinculada a uno de los dos puestos de la sala." }, { status: 403, headers: corsHeaders });
     }
 
+    // Antes de sustituir el ID de móvil, conserva la autoría de todos los mensajes antiguos.
+    const previousDeviceId = claim?.previous_device_id;
+    const authorDeviceIds = new Set<string>([device_id]);
+    if (typeof previousDeviceId === "string") authorDeviceIds.add(previousDeviceId);
+    for (const authorDeviceId of authorDeviceIds) {
+      const { error: authorError } = await admin.from("messages")
+        .update({ sender_user_id: userId })
+        .eq("room", room).eq("sender_id", authorDeviceId).is("sender_user_id", null);
+      if (authorError) console.error("Could not backfill historical message author IDs:", authorError);
+    }
+
     if (action === "claim") {
       // Si recupera la cuenta en otro móvil, elimina el token del dispositivo anterior,
       // aunque ese token no tuviera user_id porque se registró antes de crear la cuenta.
