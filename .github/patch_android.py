@@ -274,6 +274,40 @@ class MainActivity : FlutterActivity() {
                     result.error("GALLERY_SAVE_FAILED", error.message, null)
                 }
             }
+        // Android mantiene esta descarga aunque Flutter o Audiochat se cierren.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/app_update")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "enqueueApkDownload") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                try {
+                    val url = call.argument<String>("url")
+                    val version = call.argument<Int>("version")
+                    if (url.isNullOrBlank() || !url.startsWith("https://") || version == null || version <= 0) {
+                        result.error("INVALID_UPDATE", "La URL o versión de la actualización no es válida.", null)
+                        return@setMethodCallHandler
+                    }
+                    val manager = getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                    val request = android.app.DownloadManager.Request(android.net.Uri.parse(url)).apply {
+                        setTitle("Actualizando Audiochat v$version")
+                        setDescription("Descargando APK. Continuará aunque cierres Audiochat.")
+                        setMimeType("application/vnd.android.package-archive")
+                        setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        setAllowedOverMetered(true)
+                        setAllowedOverRoaming(true)
+                        setVisibleInDownloadsUi(true)
+                        setDestinationInExternalFilesDir(
+                            this@MainActivity,
+                            android.os.Environment.DIRECTORY_DOWNLOADS,
+                            "Audiochat-v$version.apk"
+                        )
+                    }
+                    result.success(manager.enqueue(request))
+                } catch (error: Exception) {
+                    result.error("UPDATE_DOWNLOAD_FAILED", error.message, null)
+                }
+            }
     }
 }
 ''', encoding="utf-8")
