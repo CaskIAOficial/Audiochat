@@ -36,6 +36,8 @@ final mediaService = MediaService.instance;
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 String? _sharedPlayingMessageId;
 String? _sharedPlayingTopicId;
+StreamSubscription<Duration>? _sharedPositionSubscription;
+StreamSubscription<void>? _sharedCompletionSubscription;
 bool _restoringSavedPlayback = false;
 String? _restoreAttemptedId;
 int _lastPlaybackWriteMs = 0;
@@ -1359,6 +1361,15 @@ Future<bool> importBackup() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
+  // Persistencia global: sigue registrando la posición aunque el usuario salga del tema.
+  _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
+    unawaited(_saveSharedPlaybackPosition(position: position));
+  });
+  _sharedCompletionSubscription ??= _sharedChatAudioPlayer.onPlayerComplete.listen((_) {
+    _sharedPlayingMessageId = null;
+    _sharedPlayingTopicId = null;
+    unawaited(_clearSavedPlayback());
+  });
   _heard = (prefs.getStringList('heard') ?? []).toSet();
   _unheardOverrides = (prefs.getStringList('unheard_overrides') ?? []).toSet();
   await loadLocalIds();
@@ -4853,10 +4864,7 @@ class _BubbleState extends State<Bubble> {
         }
       }),
       p.onPositionChanged.listen((value) {
-        if (_sharedPlayingMessageId == id) {
-          if (mounted) setState(() => pos = value);
-          unawaited(_saveSharedPlaybackPosition(position: value));
-        }
+        if (mounted && _sharedPlayingMessageId == id) setState(() => pos = value);
       }),
       p.onDurationChanged.listen((value) {
         if (mounted && _sharedPlayingMessageId == id && value > Duration.zero) {
@@ -4864,11 +4872,8 @@ class _BubbleState extends State<Bubble> {
         }
       }),
       p.onPlayerComplete.listen((_) {
-        if (_sharedPlayingMessageId == id) {
-          if (mounted) setState(() { pos = dur; playing = false; });
-          _sharedPlayingMessageId = null;
-          _sharedPlayingTopicId = null;
-          unawaited(_clearSavedPlayback());
+        if (mounted && _sharedPlayingMessageId == id) {
+          setState(() { pos = dur; playing = false; });
         }
       }),
     ]);
