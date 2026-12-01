@@ -832,6 +832,13 @@ final ValueNotifier<Map<String, int>> _messageRestoreProgress =
     ValueNotifier<Map<String, int>>({'done': 0, 'total': 0, 'failed': 0});
 final Set<String> _initialRestoreAudioPending = <String>{};
 
+Future<void> _completeInitialMessageRestoreIfReady() async {
+  if (!_restoreMessagesCapped || _initialRestoreAudioPending.isNotEmpty) return;
+  if ((_messageRestoreProgress.value['failed'] ?? 0) > 0) return;
+  _restoreMessagesCapped = false;
+  await prefs.setBool('cloud_messages_restore_done_$room', true);
+}
+
 void _markInitialRestoreAudio(String id, bool success) {
   if (!_initialRestoreAudioPending.remove(id)) return;
   final current = _messageRestoreProgress.value;
@@ -840,6 +847,7 @@ void _markInitialRestoreAudio(String id, bool success) {
     'total': current['total'] ?? 0,
     'failed': (current['failed'] ?? 0) + (success ? 0 : 1),
   };
+  if (success) unawaited(_completeInitialMessageRestoreIfReady());
 }
 
 List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
@@ -2800,8 +2808,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await ackDownloadedMessages(_restoreMessagesCapped
             ? _latestRestoreMessagesPerKind(raw) : raw);
         if (_restoreMessagesCapped) {
-          _restoreMessagesCapped = false;
-          await prefs.setBool('cloud_messages_restore_done_$room', true);
+          await _completeInitialMessageRestoreIfReady();
         }
       }
     }());
