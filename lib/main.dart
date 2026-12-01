@@ -3117,7 +3117,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            'Limpieza remota automática: a los 20 días y al alcanzar el 90 % se eliminan primero los datos más antiguos. Se protege siempre el 30 % más reciente. Solo se borran copias de la nube; nunca los archivos locales ni el historial guardado en este móvil.',
+            'Limpieza remota automática: a los 20 días y al alcanzar el 90 % se eliminan primero los datos más antiguos. Se protege siempre el 30 % más reciente. Solo se borran copias de la nube; nunca los archivos locales ni el historial guardado en este móvil. Si reinstalas la app, la primera restauración descarga como máximo el 20 % más reciente de cada tipo de contenido.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -3158,7 +3158,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Al 90 % se limpia aproximadamente el 50 % más antiguo, protegiendo siempre el 30 % más reciente. Las copias locales nunca se borran.',
+                    'Al 90 % se limpia aproximadamente el 50 % más antiguo, protegiendo siempre el 30 % más reciente. Las copias locales nunca se borran. Tras reinstalar, se restaura como máximo el 20 % más reciente de cada tipo.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
