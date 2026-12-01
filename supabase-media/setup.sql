@@ -20,6 +20,7 @@ create table if not exists public.media_devices (
 );
 alter table public.media_devices add column if not exists auth_user_id uuid;
 alter table public.media_devices add column if not exists participant_name text;
+alter table public.media_items add column if not exists sender_user_id uuid;
 drop index if exists public.media_devices_room_name_uidx;
 drop index if exists public.media_devices_room_participant_uidx;
 create unique index if not exists media_devices_room_user_uidx
@@ -29,6 +30,7 @@ create table if not exists public.media_items (
   room_hash text not null references public.media_rooms(room_hash) on delete cascade,
   topic_id uuid not null,
   sender_device_id text not null,
+  sender_user_id uuid,
   sender_name text not null,
   kind text not null check (kind in ('photo','video','document')),
   object_path text not null unique,
@@ -49,6 +51,8 @@ alter table public.media_items add constraint media_items_kind_check
 
 create index if not exists media_items_room_topic_created_idx
   on public.media_items (room_hash, topic_id, created_at desc);
+create index if not exists media_items_room_sender_user_idx
+  on public.media_items (room_hash, sender_user_id, created_at);
 create index if not exists media_items_storage_cleanup_idx
   on public.media_items (created_at asc) where remote_deleted_at is null;
 
