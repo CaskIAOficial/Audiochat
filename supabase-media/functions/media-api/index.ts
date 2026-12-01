@@ -271,10 +271,30 @@ Deno.serve(async (req: Request) => {
     const roomCode = req.headers.get("x-audiochat-room") ?? "";
     const deviceId = req.headers.get("x-audiochat-device-id") ?? "";
     const participantName = req.headers.get("x-audiochat-sender") ?? "";
-    if (roomCode.trim().length < 4 || roomCode.length > 128 ||
-        deviceId.length < 1 || deviceId.length > 200) {
-      return json({ error: "Faltan el código de sala o el identificador del móvil." }, 400);
+    if (roomCode !== "pinga" || deviceId.length < 1 || deviceId.length > 200) {
+      return json({ error: "Sala o dispositivo no autorizado." }, 400);
     }
+
+    // El JWT pertenece al proyecto principal. Además de validar el usuario,
+    // se comprueba que figure en uno de los dos puestos de la sala y que use
+    // el dispositivo actualmente asociado a su cuenta.
+    const membershipUrl = new URL("https://fsxafpuwvlsqijptslnd.supabase.co/rest/v1/room_members");
+    membershipUrl.searchParams.set("select", "slot,device_id");
+    membershipUrl.searchParams.set("room", "eq." + roomCode);
+    membershipUrl.searchParams.set("user_id", "eq." + authUser.id);
+    const membershipResponse = await fetch(membershipUrl, {
+      headers: {
+        apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
+        Authorization: authHeader,
+      },
+    });
+    if (!membershipResponse.ok) return json({ error: "No perteneces a esta sala privada." }, 403);
+    const memberships = await membershipResponse.json();
+    if (!Array.isArray(memberships) || memberships.length !== 1 ||
+        memberships[0].device_id !== deviceId) {
+      return json({ error: "Este dispositivo no está vinculado a tu cuenta." }, 403);
+    }
+
     const roomHash = await hashRoom(roomCode);
     await registerDevice(roomHash, deviceId, participantName, authUser.id);
 
