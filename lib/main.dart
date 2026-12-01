@@ -154,13 +154,13 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
   final alertType = data['alert_type'] ?? 'message';
+  final backgroundPrefs = await SharedPreferences.getInstance();
   if (alertType == 'message_moved') {
     await _applyMovedMessageNotification(backgroundNotifier, backgroundPrefs, data);
     return;
   }
   // Registrar el ID antes de mostrarlo para que el stream no repita el aviso al abrir.
   final messageId = data['message_id'] ?? data['alert_id'] ?? '';
-  final backgroundPrefs = await SharedPreferences.getInstance();
   if (messageId.isNotEmpty) {
     final ids = backgroundPrefs.getStringList(_pushNotifiedIdsKey) ?? <String>[];
     if (!ids.contains(messageId)) ids.add(messageId);
