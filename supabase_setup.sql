@@ -55,6 +55,7 @@ create table if not exists audio_requests (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table audio_requests add column if not exists requester_user_id uuid references auth.users(id) on delete set null default auth.uid();
 create index if not exists audio_requests_room_idx on audio_requests (room, created_at);
 alter table audio_requests enable row level security;
 drop policy if exists "peticiones abiertas" on audio_requests;
