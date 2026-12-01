@@ -114,10 +114,16 @@ async function registerDevice(roomHash: string, deviceId: string, participantNam
 }
 
 async function usedBytes() {
-  const { data, error } = await admin.from("media_items")
-    .select("size_bytes").is("remote_deleted_at", null);
-  if (error) throw error;
-  return (data ?? []).reduce((sum, row) => sum + Number(row.size_bytes || 0), 0);
+  let total = 0;
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await admin.from("media_items")
+      .select("size_bytes").is("remote_deleted_at", null)
+      .range(offset, offset + 999);
+    if (error) throw error;
+    total += (data ?? []).reduce((sum, row) => sum + Number(row.size_bytes || 0), 0);
+    if (!data || data.length < 1000) break;
+  }
+  return total;
 }
 
 async function emitToRooms(eventType: string, details: Record<string, unknown>) {
@@ -167,13 +173,17 @@ async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFracti
   const targetBytes = Math.max(0, Math.ceil(requiredBytes ?? before * 0.5));
   if (targetBytes <= 0) return { before, freed: 0, deleted: 0 };
 
-  const { data: items, error } = await admin.from("media_items")
-    .select("id,room_hash,object_path,size_bytes")
-    .is("remote_deleted_at", null)
-    .order("created_at", { ascending: true });
-  if (error) throw error;
-
-  const allItems = items ?? [];
+  const allItems: Array<{id:string;room_hash:string;object_path:string;size_bytes:number|string}> = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data: items, error } = await admin.from("media_items")
+      .select("id,room_hash,object_path,size_bytes")
+      .is("remote_deleted_at", null)
+      .order("created_at", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    allItems.push(...(items ?? []));
+    if (!items || items.length < 1000) break;
+  }
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
   // Nunca bajar del 40 % de la cuota remota acordado para Audiochat.
