@@ -16,6 +16,7 @@ perms = """    <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 """
 queries = """    <queries>
         <intent>
@@ -181,6 +182,19 @@ import java.io.FileInputStream
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/device_identity")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "getStableDeviceId") {
+                    val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+                    if (androidId.isNullOrBlank()) {
+                        result.error("ANDROID_ID_UNAVAILABLE", "Android no devolvió un identificador estable.", null)
+                    } else {
+                        result.success("android-" + androidId)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/notification_settings")
             .setMethodCallHandler { call, result ->
                 if (call.method == "openChannelSettings") {

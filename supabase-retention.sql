@@ -1,0 +1,12 @@
+-- DEPRECATED: no ejecutar este archivo.
+-- El antiguo script mezclaba la preparación de cuentas, el bloqueo inmediato de v83
+-- y la activación del cron en una sola operación.
+--
+-- Despliegue seguro por fases:
+-- 1) supabase-v84-bootstrap.sql (aditivo; mantiene v83 operativo).
+-- 2) Desplegar y validar las Edge Functions v84.
+-- 3) Actualizar los dos móviles y confirmar las dos cuentas.
+-- 4) supabase-v84-finalize.sql (solo cuando haya dos miembros vinculados).
+-- 5) supabase-v84-enable-retention.sql (solo tras validar la limpieza con ACKs).
+--
+-- No se ejecuta SQL desde este archivo deliberadamente.

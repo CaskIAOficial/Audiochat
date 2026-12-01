@@ -56,32 +56,74 @@ function extension(mime: string) {
   return map[mime] ?? "bin";
 }
 
-async function registerDevice(roomHash: string, deviceId: string) {
+async function registerDevice(roomHash: string, deviceId: string, participantName: string, authUserId: string) {
   const { data: room, error: roomError } = await admin.from("media_rooms")
     .upsert({ room_hash: roomHash }, { onConflict: "room_hash" })
     .select("expected_devices").single();
   if (roomError) throw roomError;
 
-  const { count, error: countError } = await admin.from("media_devices")
-    .select("*", { count: "exact", head: true }).eq("room_hash", roomHash);
-  if (countError) throw countError;
-  const { data: existing, error: existingError } = await admin.from("media_devices")
-    .select("device_id").eq("room_hash", roomHash).eq("device_id", deviceId).maybeSingle();
-  if (existingError) throw existingError;
-  if (!existing && (count ?? 0) >= room.expected_devices) {
-    throw new Error("Esta sala ya tiene registrados los dos móviles permitidos.");
+  const { data: byDevice, error: deviceError } = await admin.from("media_devices")
+    .select("device_id,auth_user_id").eq("room_hash", roomHash)
+    .eq("device_id", deviceId).maybeSingle();
+  if (deviceError) throw deviceError;
+  if (byDevice?.auth_user_id && byDevice.auth_user_id !== authUserId) {
+    throw new Error("Este móvil está vinculado a otra cuenta de Audiochat.");
   }
+
+  let previousId: string | null = byDevice?.device_id ?? null;
+  if (!previousId) {
+    const { data: byUser, error: userError } = await admin.from("media_devices")
+      .select("device_id").eq("room_hash", roomHash)
+      .eq("auth_user_id", authUserId).maybeSingle();
+    if (userError) throw userError;
+    previousId = byUser?.device_id ?? null;
+  }
+
+  if (!previousId) {
+    const { count, error: countError } = await admin.from("media_devices")
+      .select("*", { count: "exact", head: true }).eq("room_hash", roomHash);
+    if (countError) throw countError;
+    if ((count ?? 0) >= room.expected_devices) {
+      throw new Error("Esta sala ya tiene vinculadas las dos cuentas permitidas.");
+    }
+  } else if (previousId !== deviceId) {
+    // Un móvil nuevo recupera solo el puesto de su propia cuenta; las marcas de
+    // descarga del móvil antiguo no sirven como prueba en el nuevo dispositivo.
+    await admin.from("media_download_acks").delete()
+      .eq("room_hash", roomHash).eq("device_id", previousId);
+    await admin.from("media_devices").delete()
+      .eq("room_hash", roomHash).eq("device_id", previousId);
+  }
+
+  // Vincula también los archivos antiguos aunque el móvil siga siendo el mismo.
+  if (previousId) {
+    const { error: authorError } = await admin.from("media_items")
+      .update({ sender_user_id: authUserId })
+      .eq("room_hash", roomHash).eq("sender_device_id", previousId).is("sender_user_id", null);
+    if (authorError) throw authorError;
+  }
+
   const { error } = await admin.from("media_devices").upsert({
-    room_hash: roomHash, device_id: deviceId, last_seen_at: new Date().toISOString(),
+    room_hash: roomHash,
+    device_id: deviceId,
+    auth_user_id: authUserId,
+    participant_name: participantName.trim().slice(0, 80) || null,
+    last_seen_at: new Date().toISOString(),
   }, { onConflict: "room_hash,device_id" });
   if (error) throw error;
 }
 
 async function usedBytes() {
-  const { data, error } = await admin.from("media_items")
-    .select("size_bytes").is("remote_deleted_at", null);
-  if (error) throw error;
-  return (data ?? []).reduce((sum, row) => sum + Number(row.size_bytes || 0), 0);
+  let total = 0;
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await admin.from("media_items")
+      .select("size_bytes").is("remote_deleted_at", null)
+      .range(offset, offset + 999);
+    if (error) throw error;
+    total += (data ?? []).reduce((sum, row) => sum + Number(row.size_bytes || 0), 0);
+    if (!data || data.length < 1000) break;
+  }
+  return total;
 }
 
 async function emitToRooms(eventType: string, details: Record<string, unknown>) {
@@ -114,7 +156,7 @@ async function scheduledCleanup() {
   if (Date.now() - new Date(config.warning_sent_at).getTime() < 3600000) {
     return { waiting_for_warning_window: true, used_bytes: used };
   }
-  const result = await cleanupOldest();
+  const result = await cleanupOldest(undefined, Number(config.minimum_keep_fraction));
   const after = await usedBytes();
   if (after < quota * Number(config.warning_threshold)) {
     await admin.from("media_config").update({
@@ -124,23 +166,43 @@ async function scheduledCleanup() {
   return { ...result, used_after_bytes: after };
 }
 
-async function cleanupOldest(requiredBytes?: number) {
+async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFraction?: number) {
   const before = await usedBytes();
   // En una subida prioritaria solo liberar el espacio que falta. La limpieza
   // programada conserva su objetivo de liberar aproximadamente el 50 %.
   const targetBytes = Math.max(0, Math.ceil(requiredBytes ?? before * 0.5));
   if (targetBytes <= 0) return { before, freed: 0, deleted: 0 };
 
-  const { data: items, error } = await admin.from("media_items")
-    .select("id,room_hash,object_path,size_bytes")
-    .is("remote_deleted_at", null)
-    .order("created_at", { ascending: true });
-  if (error) throw error;
-
+  const allItems: Array<{id:string;room_hash:string;object_path:string;size_bytes:number|string}> = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data: items, error } = await admin.from("media_items")
+      .select("id,room_hash,object_path,size_bytes")
+      .is("remote_deleted_at", null)
+      .order("created_at", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    allItems.push(...(items ?? []));
+    if (!items || items.length < 1000) break;
+  }
+  const protectedIds = new Set<string>();
+  let protectedBytes = 0;
+  // Nunca bajar del 40 % de la cuota remota acordado para Audiochat.
+  const minimumKeepFraction = Math.max(0.40, Math.min(0.95, configuredMinimumKeepFraction ?? 0.40));
+  const { data: cleanupConfig, error: cleanupConfigError } = await admin.from("media_config")
+    .select("quota_bytes").eq("id", true).single();
+  if (cleanupConfigError) throw cleanupConfigError;
+  const minimumKeepBytes = Number(cleanupConfig.quota_bytes ?? QUOTA) * minimumKeepFraction;
+  for (const item of [...allItems].reverse()) {
+    if (protectedBytes >= minimumKeepBytes) break;
+    protectedIds.add(item.id);
+    protectedBytes += Number(item.size_bytes || 0);
+  }
+  const safeTarget = Math.min(targetBytes, Math.max(0, before - protectedBytes));
   let freed = 0;
   let deleted = 0;
-  for (const item of items ?? []) {
-    if (freed >= targetBytes) break;
+  for (const item of allItems) {
+    if (freed >= safeTarget) break;
+    if (protectedIds.has(item.id)) continue;
     const { data: room, error: roomError } = await admin.from("media_rooms")
       .select("expected_devices").eq("room_hash", item.room_hash).single();
     if (roomError) throw roomError;
@@ -180,7 +242,7 @@ async function cleanupOldest(requiredBytes?: number) {
       usage_after_bytes: after,
     });
   }
-  return { before, freed, deleted };
+  return { before, freed, deleted, protected_newest_bytes: protectedBytes };
 }
 
 Deno.serve(async (req: Request) => {
@@ -217,14 +279,48 @@ Deno.serve(async (req: Request) => {
       return json(await scheduledCleanup());
     }
 
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const authResponse = await fetch("https://fsxafpuwvlsqijptslnd.supabase.co/auth/v1/user", {
+      headers: {
+        apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
+        Authorization: authHeader,
+      },
+    });
+    if (!authHeader.startsWith("Bearer ") || !authResponse.ok) {
+      return json({ error: "Inicia sesión con tu cuenta de Audiochat." }, 401);
+    }
+    const authUser = await authResponse.json();
+    if (typeof authUser?.id !== "string") return json({ error: "Sesión no válida." }, 401);
+
     const roomCode = req.headers.get("x-audiochat-room") ?? "";
     const deviceId = req.headers.get("x-audiochat-device-id") ?? "";
-    if (roomCode.trim().length < 4 || roomCode.length > 128 ||
-        deviceId.length < 1 || deviceId.length > 200) {
-      return json({ error: "Faltan el código de sala o el identificador del móvil." }, 400);
+    const participantName = req.headers.get("x-audiochat-sender") ?? "";
+    if (roomCode !== "pinga" || deviceId.length < 1 || deviceId.length > 200) {
+      return json({ error: "Sala o dispositivo no autorizado." }, 400);
     }
+
+    // El JWT pertenece al proyecto principal. Además de validar el usuario,
+    // se comprueba que figure en uno de los dos puestos de la sala y que use
+    // el dispositivo actualmente asociado a su cuenta.
+    const membershipUrl = new URL("https://fsxafpuwvlsqijptslnd.supabase.co/rest/v1/room_members");
+    membershipUrl.searchParams.set("select", "slot,device_id");
+    membershipUrl.searchParams.set("room", "eq." + roomCode);
+    membershipUrl.searchParams.set("user_id", "eq." + authUser.id);
+    const membershipResponse = await fetch(membershipUrl, {
+      headers: {
+        apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
+        Authorization: authHeader,
+      },
+    });
+    if (!membershipResponse.ok) return json({ error: "No perteneces a esta sala privada." }, 403);
+    const memberships = await membershipResponse.json();
+    if (!Array.isArray(memberships) || memberships.length !== 1 ||
+        memberships[0].device_id !== deviceId) {
+      return json({ error: "Este dispositivo no está vinculado a tu cuenta." }, 403);
+    }
+
     const roomHash = await hashRoom(roomCode);
-    await registerDevice(roomHash, deviceId);
+    await registerDevice(roomHash, deviceId, participantName, authUser.id);
 
     if (action === "register") return json({ registered: true });
 
@@ -285,7 +381,7 @@ Deno.serve(async (req: Request) => {
         return json({ error: "Archivo no válido" }, 400);
       }
       const { data: item, error } = await admin.from("media_items")
-        .select("id,topic_id,sender_device_id,sender_name,kind,file_name,mime_type")
+        .select("id,topic_id,sender_device_id,sender_user_id,sender_name,kind,file_name,mime_type")
         .eq("room_hash", roomHash).eq("id", mediaId).maybeSingle();
       if (error) throw error;
       return json({ item: item ?? null });
@@ -328,7 +424,7 @@ Deno.serve(async (req: Request) => {
       const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "Tema no válido" }, 400);
       const { data, error } = await admin.from("media_items")
-        .select("id,topic_id,sender_device_id,sender_name,kind,mime_type,file_name,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
+        .select("id,topic_id,sender_device_id,sender_user_id,sender_name,kind,mime_type,file_name,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
         .eq("room_hash", roomHash).eq("topic_id", topicId)
         .order("created_at", { ascending: true });
       if (error) throw error;
@@ -377,7 +473,10 @@ Deno.serve(async (req: Request) => {
       if (config.uploads_paused || used + bytes.length > Number(config.quota_bytes)) {
         // La subida actual tiene prioridad: retirar únicamente los elementos
         // más antiguos que ya estén descargados y confirmados por ambos móviles.
-        const result = await cleanupOldest(Math.max(0, used + bytes.length - Number(config.quota_bytes)));
+        const result = await cleanupOldest(
+          Math.max(0, used + bytes.length - Number(config.quota_bytes)),
+          Number(config.minimum_keep_fraction),
+        );
         used = await usedBytes();
         if (used + bytes.length > Number(config.quota_bytes)) {
           await admin.from("media_config").update({ uploads_paused: true, updated_at: new Date().toISOString() }).eq("id", true);
@@ -403,7 +502,7 @@ Deno.serve(async (req: Request) => {
       if (uploadError) throw uploadError;
       const { error: insertError } = await admin.from("media_items").insert({
         id: mediaId, room_hash: roomHash, topic_id: topicId,
-        sender_device_id: deviceId, sender_name: sender, kind,
+        sender_device_id: deviceId, sender_user_id: authUser.id, sender_name: sender, kind,
         object_path: path, mime_type: mime, file_name: fileName, size_bytes: bytes.length,
         duration_ms: duration > 0 ? Math.min(Math.round(duration), 3600000) : null,
       });
@@ -429,7 +528,7 @@ Deno.serve(async (req: Request) => {
       } else if (used >= Number(freshConfig.quota_bytes) * Number(freshConfig.cleanup_threshold) &&
           freshConfig.warning_sent_at &&
           Date.now() - new Date(freshConfig.warning_sent_at).getTime() >= 3600000) {
-        await cleanupOldest();
+        await cleanupOldest(undefined, Number(freshConfig.minimum_keep_fraction));
       }
       const { data: signed, error: signError } = await admin.storage.from(BUCKET).createSignedUrl(path, 900);
       if (signError) throw signError;
