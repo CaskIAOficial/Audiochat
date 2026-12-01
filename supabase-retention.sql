@@ -28,6 +28,89 @@ create policy "message download acknowledgements" on public.message_download_ack
 grant select, insert, update on public.message_download_acks to anon, authenticated;
 grant all on public.message_download_acks to service_role;
 
+-- Acceso privado: solo las dos cuentas asociadas a los dos dispositivos de la sala.
+create or replace function public.audiochat_is_member(target_room text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $
+  select exists (
+    select 1 from public.push_tokens pt
+    where pt.room = target_room and pt.user_id = auth.uid()
+  );
+$;
+revoke all on function public.audiochat_is_member(text) from public, anon;
+grant execute on function public.audiochat_is_member(text) to authenticated;
+
+drop policy if exists "topics abiertos" on public.topics;
+drop policy if exists "topics solo dos cuentas" on public.topics;
+create policy "topics solo dos cuentas" on public.topics
+  for all to authenticated
+  using (public.audiochat_is_member(room))
+  with check (public.audiochat_is_member(room));
+
+drop policy if exists "messages abiertos" on public.messages;
+drop policy if exists "messages solo dos cuentas" on public.messages;
+create policy "messages solo dos cuentas" on public.messages
+  for all to authenticated
+  using (public.audiochat_is_member(room))
+  with check (public.audiochat_is_member(room));
+
+drop policy if exists "settings abiertos" on public.room_settings;
+drop policy if exists "settings solo dos cuentas" on public.room_settings;
+create policy "settings solo dos cuentas" on public.room_settings
+  for all to authenticated
+  using (public.audiochat_is_member(room))
+  with check (public.audiochat_is_member(room));
+
+drop policy if exists "peticiones abiertas" on public.audio_requests;
+drop policy if exists "peticiones solo dos cuentas" on public.audio_requests;
+create policy "peticiones solo dos cuentas" on public.audio_requests
+  for all to authenticated
+  using (public.audiochat_is_member(room))
+  with check (public.audiochat_is_member(room));
+
+drop policy if exists "message download acknowledgements" on public.message_download_acks;
+drop policy if exists "descargas confirmadas por participantes" on public.message_download_acks;
+create policy "descargas confirmadas por participantes" on public.message_download_acks
+  for all to authenticated
+  using (public.audiochat_is_member(room))
+  with check (public.audiochat_is_member(room));
+
+-- Las operaciones de Storage requieren sesión y pertenencia al tema.
+drop policy if exists "subir audios" on storage.objects;
+drop policy if exists "leer audios" on storage.objects;
+drop policy if exists "borrar audios" on storage.objects;
+create policy "subir audios solo participantes" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+create policy "listar audios solo participantes" on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+create policy "borrar audios solo participantes" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'audios' and exists (
+      select 1 from public.topics t
+      where t.id::text = split_part(name, '/', 1)
+        and public.audiochat_is_member(t.room)
+    )
+  );
+
 create table if not exists public.retention_config (
   id boolean primary key default true check (id),
   quota_bytes bigint not null default 1073741824,
