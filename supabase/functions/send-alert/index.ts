@@ -37,12 +37,6 @@ Deno.serve(async (req) => {
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
       auth: { persistSession: false },
     });
-    const bearer = req.headers.get("Authorization") ?? "";
-    const accessToken = bearer.replace(/^Bearer\s+/i, "");
-    if (!accessToken) return Response.json({ error: "Authentication required" }, { status: 401, headers: cors });
-    const { data: auth, error: authError } = await supabase.auth.getUser(accessToken);
-    if (authError || !auth.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: cors });
-
     const body = await req.json();
     const room = String(body.room ?? "").trim().toLowerCase();
     const topicId = String(body.topic_id ?? "");
@@ -53,12 +47,37 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Invalid alert payload" }, { status: 400, headers: cors });
     }
 
-    const { data: member, error: memberError } = await supabase.from("room_members")
-      .select("device_id").eq("room", room).eq("user_id", auth.user.id).maybeSingle();
-    if (memberError) throw memberError;
-    if (!member) return Response.json({ error: "Account is not one of the two room participants" }, { status: 403, headers: cors });
-    if (!senderId.startsWith("web-") && senderId !== member.device_id) {
-      return Response.json({ error: "Sender device does not belong to this account" }, { status: 403, headers: cors });
+    const bearer = req.headers.get("Authorization") ?? "";
+    const accessToken = bearer.replace(/^Bearer\\s+/i, "");
+    const suppliedApiKey = req.headers.get("apikey") ?? "";
+    const legacyAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+    const legacyCall = !accessToken || accessToken === suppliedApiKey ||
+      accessToken === legacyAnonKey || accessToken.startsWith("sb_publishable_");
+
+    let member: { device_id: string } | null = null;
+    let identityKey = "";
+    if (legacyCall) {
+      // Compatibilidad temporal con v83: solo acepta los dos dispositivos ya registrados.
+      const { data: legacyDevice, error: legacyError } = await supabase.from("push_tokens")
+        .select("device_id").eq("room", room).eq("device_id", senderId).maybeSingle();
+      if (legacyError) throw legacyError;
+      if (!legacyDevice) {
+        return Response.json({ error: "Unregistered legacy device" }, { status: 403, headers: cors });
+      }
+      member = { device_id: senderId };
+      identityKey = senderId;
+    } else {
+      const { data: auth, error: authError } = await supabase.auth.getUser(accessToken);
+      if (authError || !auth.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: cors });
+      const { data: linkedMember, error: memberError } = await supabase.from("room_members")
+        .select("device_id").eq("room", room).eq("user_id", auth.user.id).maybeSingle();
+      if (memberError) throw memberError;
+      if (!linkedMember) return Response.json({ error: "Account is not one of the two room participants" }, { status: 403, headers: cors });
+      if (!senderId.startsWith("web-") && senderId !== linkedMember.device_id) {
+        return Response.json({ error: "Sender device does not belong to this account" }, { status: 403, headers: cors });
+      }
+      member = linkedMember;
+      identityKey = auth.user.id;
     }
 
     const { data: topic, error: topicError } = await supabase.from("topics")
@@ -66,7 +85,7 @@ Deno.serve(async (req) => {
     if (topicError) throw topicError;
     if (!topic) return Response.json({ error: "Topic not found in this room" }, { status: 404, headers: cors });
     const topicName = String(topic.name ?? "Chat").trim() || "Chat";
-    const throttleKey = room + ":" + auth.user.id + ":" + topicId + ":" + alertType;
+    const throttleKey = room + ":" + identityKey + ":" + topicId + ":" + alertType;
     const now = Date.now(), last = recent.get(throttleKey) ?? 0;
     if (now - last < 8000) return Response.json({ sent: 0, throttled: true }, { headers: cors });
     recent.set(throttleKey, now);
