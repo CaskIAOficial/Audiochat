@@ -4668,7 +4668,18 @@ String quoteText(Map<String, dynamic> m) {
 
 class MediaBubble extends StatefulWidget {
   final Map<String, dynamic> message;
-  const MediaBubble({super.key, required this.message});
+  final bool selecting;
+  final bool selected;
+  final VoidCallback onToggle;
+  final VoidCallback onReply;
+  const MediaBubble({
+    super.key,
+    required this.message,
+    required this.selecting,
+    required this.selected,
+    required this.onToggle,
+    required this.onReply,
+  });
 
   @override
   State<MediaBubble> createState() => _MediaBubbleState();
@@ -4676,6 +4687,7 @@ class MediaBubble extends StatefulWidget {
 
 class _MediaBubbleState extends State<MediaBubble> {
   bool _opening = false;
+  double _dragX = 0;
 
   Future<File> _file() => mediaService.localFile(
     widget.message['id'] as String, widget.message['mime_type'] as String,
@@ -4785,10 +4797,26 @@ class _MediaBubbleState extends State<MediaBubble> {
     final fileFuture = _file();
     final time = DateTime.parse(m['created_at'] as String).toLocal();
     return GestureDetector(
-      onTap: _open,
-      child: Align(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: widget.onToggle,
+      onTap: widget.selecting ? widget.onToggle : _open,
+      onHorizontalDragUpdate: widget.selecting
+          ? null
+          : (details) => setState(() => _dragX = (_dragX + details.delta.dx).clamp(0.0, 70.0)),
+      onHorizontalDragEnd: widget.selecting
+          ? null
+          : (_) {
+              final shouldReply = _dragX > 45;
+              setState(() => _dragX = 0);
+              if (shouldReply) widget.onReply();
+            },
+      onHorizontalDragCancel: () => setState(() => _dragX = 0),
+      child: Transform.translate(
+        offset: Offset(_dragX, 0),
+        child: Align(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
+          color: widget.selected ? kAccent.withValues(alpha: 0.28) : Colors.transparent,
           margin: EdgeInsets.fromLTRB(4, 4, 4, 4),
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
@@ -4865,6 +4893,7 @@ class _MediaBubbleState extends State<MediaBubble> {
               ),
             ],
           ),
+        ),
         ),
       ),
     );
