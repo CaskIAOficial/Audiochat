@@ -824,6 +824,7 @@ final Map<String, Map<String, dynamic>> _cachedRoomMessages = {};
 String? _cachedRoomCode;
 bool _freshInstallForRestore = false;
 bool _restoreMessagesCapped = false;
+bool _initialMessageCacheSaved = false;
 bool _restoreMediaCapped = false;
 DateTime? _messageRestoreCutoff;
 DateTime? _mediaRestoreCutoff;
@@ -833,7 +834,8 @@ final ValueNotifier<Map<String, int>> _messageRestoreProgress =
 final Set<String> _initialRestoreAudioPending = <String>{};
 
 Future<void> _completeInitialMessageRestoreIfReady() async {
-  if (!_restoreMessagesCapped || _initialRestoreAudioPending.isNotEmpty) return;
+  if (!_restoreMessagesCapped || !_initialMessageCacheSaved ||
+      _initialRestoreAudioPending.isNotEmpty) return;
   if ((_messageRestoreProgress.value['failed'] ?? 0) > 0) return;
   _restoreMessagesCapped = false;
   await prefs.setBool('cloud_messages_restore_done_$room', true);
@@ -2805,6 +2807,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(() async {
       final cached = await persistMessageCache(data);
       if (cached) {
+        if (_restoreMessagesCapped) _initialMessageCacheSaved = true;
         await ackDownloadedMessages(_restoreMessagesCapped
             ? _latestRestoreMessagesPerKind(raw) : raw);
         if (_restoreMessagesCapped) {
