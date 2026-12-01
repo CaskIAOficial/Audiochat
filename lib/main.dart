@@ -34,6 +34,9 @@ const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
+final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
+int _lastPlaybackNotificationUpdateMs = 0;
+const int _playerNotificationId = 990021;
 String? _sharedPlayingMessageId;
 String? _sharedPlayingTopicId;
 StreamSubscription<Duration>? _sharedPositionSubscription;
@@ -152,9 +155,13 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     android: AndroidInitializationSettings('@mipmap/ic_launcher'),
   ));
   final alertType = data['alert_type'] ?? 'message';
+  final backgroundPrefs = await SharedPreferences.getInstance();
+  if (alertType == 'message_moved') {
+    await _applyMovedMessageNotification(backgroundNotifier, backgroundPrefs, data);
+    return;
+  }
   // Registrar el ID antes de mostrarlo para que el stream no repita el aviso al abrir.
   final messageId = data['message_id'] ?? data['alert_id'] ?? '';
-  final backgroundPrefs = await SharedPreferences.getInstance();
   if (messageId.isNotEmpty) {
     final ids = backgroundPrefs.getStringList(_pushNotifiedIdsKey) ?? <String>[];
     if (!ids.contains(messageId)) ids.add(messageId);
@@ -220,6 +227,50 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
     ),
     payload: topicId,
   );
+}
+
+Future<void> _applyMovedMessageNotification(FlutterLocalNotificationsPlugin plugin, SharedPreferences storage, Map<String, dynamic> data) async {
+  final oldId = (data['old_topic_id'] ?? '').toString();
+  final newId = (data['topic_id'] ?? '').toString();
+  final newName = (data['topic_name'] ?? 'Chat').toString();
+  final messageId = (data['message_id'] ?? '').toString();
+  final locallyMarkedUnheard = (storage.getStringList('unheard_overrides') ?? const <String>[]).contains(messageId);
+  final heard = data['was_heard']?.toString() == 'true' && !locallyMarkedUnheard;
+  final suppressNew = data['suppress_new_notification']?.toString() == 'true';
+  if (oldId.isNotEmpty) {
+    final key = 'notification_count_$oldId';
+    final count = storage.getInt(key) ?? 0;
+    if (count <= 1) {
+      await storage.remove(key);
+      await plugin.cancel(_stableNotificationId(oldId));
+    } else {
+      final next = count - 1;
+      await storage.setInt(key, next);
+      await plugin.show(_stableNotificationId(oldId), 'Chat',
+        '$next ${next == 1 ? 'mensaje nuevo' : 'mensajes nuevos'}',
+        NotificationDetails(android: AndroidNotificationDetails('mensajes', 'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos', importance: Importance.high,
+          priority: Priority.high, groupKey: _notificationGroupKey(oldId), setAsGroupSummary: true)), payload: oldId);
+    }
+  }
+  if (newId.isNotEmpty && !suppressNew) {
+    if (heard) {
+      await plugin.show(_stableNotificationId('moved-$messageId'), newName,
+        'Se ha movido un audio aquí · ya escuchado',
+        NotificationDetails(android: AndroidNotificationDetails('mensajes', 'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos', importance: Importance.high,
+          priority: Priority.high, groupKey: _notificationGroupKey(newId))), payload: newId);
+    } else {
+      final key = 'notification_count_$newId';
+      final next = (storage.getInt(key) ?? 0) + 1;
+      await storage.setInt(key, next);
+      await plugin.show(_stableNotificationId(newId), newName,
+        '$next ${next == 1 ? 'mensaje nuevo' : 'mensajes nuevos'} · audio pendiente de escuchar',
+        NotificationDetails(android: AndroidNotificationDetails('mensajes', 'Mensajes',
+          channelDescription: 'Avisos de mensajes y audios nuevos', importance: Importance.high,
+          priority: Priority.high, groupKey: _notificationGroupKey(newId), setAsGroupSummary: true)), payload: newId);
+    }
+  }
 }
 
 Future<void> _registerDeviceToken(String token) async {
@@ -610,6 +661,48 @@ void markUnheard(Iterable<String> ids) {
   prefs.setStringList('heard', _heard.toList());
   prefs.setStringList('unheard_overrides', _unheardOverrides.toList());
   prefs.setString('receipts', jsonEncode(_receipts.map((k, v) => MapEntry(k, v.toList()))));
+}
+
+Future<void> _updatePlaybackNotification() async {
+  if (_sharedPlayingMessageId == null) {
+    await notifier.cancel(_playerNotificationId);
+    _sharedPlayerTick.value++;
+    return;
+  }
+  final playing = _sharedChatAudioPlayer.state == PlayerState.playing;
+  final position = await _sharedChatAudioPlayer.getCurrentPosition() ?? Duration.zero;
+  final duration = await _sharedChatAudioPlayer.getDuration() ?? Duration.zero;
+  final counter = '${fmt(position.inSeconds)} / ${fmt(duration.inSeconds)}';
+  await notifier.show(_playerNotificationId, 'Audiochat · Reproductor',
+    playing ? 'Reproduciendo · $counter' : 'En pausa · $counter',
+    NotificationDetails(android: AndroidNotificationDetails(
+      'audiochat_player', 'Reproductor de audio',
+      channelDescription: 'Controles del audio en reproducción',
+      importance: Importance.low, priority: Priority.low,
+      category: AndroidNotificationCategory.transport,
+      ongoing: true, autoCancel: false, onlyAlertOnce: true, showWhen: false,
+      actions: [
+        const AndroidNotificationAction('player_back', '−10 s'),
+        AndroidNotificationAction('player_toggle', playing ? 'Pausar' : 'Reproducir'),
+        const AndroidNotificationAction('player_forward', '+10 s'),
+      ],
+    )),
+  );
+  _sharedPlayerTick.value++;
+}
+
+Future<void> _handlePlayerNotificationAction(String actionId) async {
+  final player = _sharedChatAudioPlayer;
+  if (actionId == 'player_toggle') {
+    if (player.state == PlayerState.playing) { await player.pause(); }
+    else if (_sharedPlayingMessageId != null) { await player.resume(); }
+    await _saveSharedPlaybackPosition(force: true);
+  } else if (actionId == 'player_back' || actionId == 'player_forward') {
+    final current = await player.getCurrentPosition() ?? Duration.zero;
+    final next = actionId == 'player_back' ? current - const Duration(seconds: 10) : current + const Duration(seconds: 10);
+    await player.seek(next < Duration.zero ? Duration.zero : next);
+  }
+  await _updatePlaybackNotification();
 }
 
 Future<void> _saveSharedPlaybackPosition({
@@ -1364,11 +1457,22 @@ Future<void> main() async {
   // Persistencia global: sigue registrando la posición aunque el usuario salga del tema.
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
+    _sharedPlayerTick.value++;
+    // Refresca el contador de la notificación como máximo una vez por segundo.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastPlaybackNotificationUpdateMs >= 1000) {
+      _lastPlaybackNotificationUpdateMs = now;
+      unawaited(_updatePlaybackNotification());
+    }
+  });
+  _sharedChatAudioPlayer.onPlayerStateChanged.listen((_) {
+    unawaited(_updatePlaybackNotification());
   });
   _sharedCompletionSubscription ??= _sharedChatAudioPlayer.onPlayerComplete.listen((_) {
     _sharedPlayingMessageId = null;
     _sharedPlayingTopicId = null;
     unawaited(_clearSavedPlayback());
+    unawaited(_updatePlaybackNotification());
   });
   _heard = (prefs.getStringList('heard') ?? []).toSet();
   _unheardOverrides = (prefs.getStringList('unheard_overrides') ?? []).toSet();
@@ -1398,6 +1502,10 @@ Future<void> main() async {
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
     ),
     onDidReceiveNotificationResponse: (response) {
+      if (response.actionId?.startsWith('player_') == true) {
+        unawaited(_handlePlayerNotificationAction(response.actionId!));
+        return;
+      }
       final topicId = response.payload?.trim();
       if (topicId != null && topicId.isNotEmpty) {
         _pendingNotificationTopicId = topicId;
@@ -1429,6 +1537,8 @@ Future<void> main() async {
     'audiochat_topic_important_v4', 'Importante', description: 'Avisos del tema Importante', importance: Importance.max));
   await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
     'audiochat_buzzer_v4', 'Zumbador', description: 'Avisos urgentes para entrar en un tema', importance: Importance.max));
+  await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
+    'audiochat_player', 'Reproductor de audio', description: 'Controles del audio en reproducción', importance: Importance.low));
   if (_firebaseReady) {
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       final topicId = message.data['topic_id']?.toString().trim();
@@ -1445,6 +1555,12 @@ Future<void> main() async {
     FirebaseMessaging.onMessage.listen((message) {
       final data = message.data;
       final alertType = data['alert_type'];
+      if (alertType == 'message_moved') {
+        final moved = Map<String, dynamic>.from(data);
+        if (moved['topic_id']?.toString() == openTopicId) moved['suppress_new_notification'] = 'true';
+        unawaited(_applyMovedMessageNotification(notifier, prefs, moved));
+        return;
+      }
       final topicId = data['topic_id']?.toString() ?? '';
       // Con la app en primer plano, silencia únicamente el tema que el usuario
       // está leyendo. Los avisos de otros temas siguen llegando normalmente.
@@ -1504,6 +1620,9 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       unawaited(_saveSharedPlaybackPosition(force: true));
+    }
+    if (state == AppLifecycleState.paused && _sharedPlayingMessageId != null) {
+      unawaited(_updatePlaybackNotification());
     }
     if (state == AppLifecycleState.resumed) {
       flushOutbox();
@@ -1707,6 +1826,55 @@ class _SetupScreenState extends State<SetupScreen> {
       ),
     );
   }
+}
+
+
+class _MiniPlayerBar extends StatelessWidget {
+  final List<Map<String, dynamic>> topics;
+  const _MiniPlayerBar({required this.topics});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _sharedPlayerTick,
+    builder: (context, _, __) {
+      if (_sharedPlayingMessageId == null) return const SizedBox.shrink();
+      final topic = topics.where((t) => '${t['id']}' == _sharedPlayingTopicId);
+      final topicName = topic.isEmpty ? 'Audio' : '${topic.first['name']}';
+      final player = _sharedChatAudioPlayer;
+      return Material(
+        color: kBarDark,
+        child: SafeArea(top: false, child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+          child: StreamBuilder<Duration>(
+            stream: player.onPositionChanged,
+            initialData: Duration.zero,
+            builder: (context, snap) {
+              final position = snap.data ?? Duration.zero;
+              return StreamBuilder<Duration>(
+                stream: player.onDurationChanged,
+                initialData: Duration.zero,
+                builder: (context, durationSnap) {
+                  final duration = durationSnap.data ?? Duration.zero;
+                  return Row(children: [
+                const Icon(Icons.graphic_eq, color: kAccent),
+                const SizedBox(width: 8),
+                Expanded(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('🎤 $topicName', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text('${fmt(position.inSeconds)} / ${fmt(duration.inSeconds)}', style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                ])),
+                IconButton(tooltip: 'Retroceder 10 segundos', visualDensity: VisualDensity.compact, onPressed: () async { final p = await player.getCurrentPosition() ?? Duration.zero; final v = p - const Duration(seconds: 10); await player.seek(v < Duration.zero ? Duration.zero : v); }, icon: const Icon(Icons.replay_10)),
+                IconButton(tooltip: player.state == PlayerState.playing ? 'Pausar' : 'Reproducir', visualDensity: VisualDensity.compact, onPressed: () async { if (player.state == PlayerState.playing) { await player.pause(); } else { await player.resume(); } await _updatePlaybackNotification(); }, icon: Icon(player.state == PlayerState.playing ? Icons.pause_circle_filled : Icons.play_circle_fill, color: kAccent, size: 30)),
+                IconButton(tooltip: 'Avanzar 10 segundos', visualDensity: VisualDensity.compact, onPressed: () async { final p = await player.getCurrentPosition() ?? Duration.zero; await player.seek(p + const Duration(seconds: 10)); }, icon: const Icon(Icons.forward_10)),
+                IconButton(tooltip: 'Cerrar reproductor', visualDensity: VisualDensity.compact, onPressed: () async { await player.stop(); _sharedPlayingMessageId = null; _sharedPlayingTopicId = null; await _clearSavedPlayback(); await _updatePlaybackNotification(); }, icon: const Icon(Icons.close)),
+              ]);
+                },
+              );
+            },
+          ),
+        )),
+      );
+    },
+  );
 }
 
 // ───────────────────────── Lista de temas ─────────────────────────
@@ -2379,7 +2547,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: topics.isEmpty
+      body: Column(
+        children: [
+          _MiniPlayerBar(topics: topics),
+          Expanded(child: topics.isEmpty
           ? const Center(
               child: Padding(
                 padding: EdgeInsets.all(32),
@@ -2467,7 +2638,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 );
               },
-            ),
+            )),
+          ],
+        ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _newTopic,
         icon: const Icon(Icons.add),
@@ -2635,6 +2808,230 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     );
+  }
+
+  void _showChangelog() {
+    const versions = <(String, List<String>)>[
+      ('v80 · En preparación', [
+        'Título de compilación: Audiochat v80: avisos al mover audios, emojis y reproductor.',
+        'Mover audios entre temas y avisar al destinatario en el tema nuevo; retirar el aviso del tema anterior.',
+        'Al mover un audio ya escuchado, informar del cambio sin volver a marcarlo como no escuchado. Si estaba pendiente, conservar ese estado.',
+        'Panel de emojis estilo WhatsApp: insertar varios emojis seguidos y volver al teclado con la X.',
+        'Mini reproductor en la lista de temas con pausa, avance y retroceso de 10 segundos y botón para cerrarlo.',
+        'Controles de reproducción en la notificación de Android y contador de tiempo transcurrido/duración total en los tres reproductores.',
+        'Historial acumulado de novedades en Ajustes. Esta versión aún debe compilarse, integrarse y publicarse para aparecer como actualización.',
+      ]),
+      ('v79', [
+        'Título de compilación: Audiochat v79: mejoras de audio y organización de temas.',
+        'Marcar audios recibidos como NO ESCUCHADO en este móvil, sin cambiar el recibo del otro participante.',
+        'Etiqueta roja NO ESCUCHADO para localizar fácilmente los audios pendientes.',
+        'Guardar audio, tema y posición para reanudar después de cerrar completamente la aplicación; abrir al reiniciar el tema que contiene el audio pendiente.',
+        'Mover mensajes entre temas, incluidos fotos, vídeos y documentos, conservando sus archivos y copias locales.',
+        'Responder a fotos, vídeos y documentos deslizando sobre ellos.',
+        'Botón de emojis junto al botón de adjuntar archivos e inserción en la posición del cursor.',
+      ]),
+      ('v78', [
+        'Título de compilación: Mejoras de uso en los chats: mensajes, audio, temas y multimedia.',
+        'Copiar mensajes propios y recibidos y editar mensajes propios.',
+        'Reordenar los temas localmente a gusto de cada dispositivo.',
+        'Seguir escuchando un audio al salir de la pantalla del tema.',
+        'Mejoras en la comprobación de actualizaciones.',
+        'Avisos cuando un archivo supera el tamaño permitido.',
+        'Capturar y enviar fotos con la cámara y enviar documentos.',
+        'Ampliar el servicio multimedia y su estructura para admitir documentos.',
+      ]),
+      ('v77', [
+        'Título de compilación: Añadir limpieza manual de archivos en la nube.',
+        'Añadir en Ajustes una opción para borrar fotos y vídeos de la nube con dos confirmaciones.',
+        'Conservar las copias descargadas en los dos móviles y la cola local de archivos pendientes.',
+        'Mantener los mensajes en el chat aunque se eliminen las copias remotas.',
+      ]),
+      ('v76', [
+        'Título de compilación: Silenciar avisos del tema abierto mientras Audiochat está en primer plano.',
+        'No notificar los mensajes del mismo tema que el usuario tiene abierto.',
+        'Mantener las notificaciones de los demás temas y seguir recibiendo avisos cuando la aplicación está en segundo plano.',
+      ]),
+      ('v75', [
+        'Título de compilación: Añadir multimedia y corregir publicación de la v75.',
+        'Añadir envío de fotos y vídeos mediante un servicio multimedia separado.',
+        'Descargar automáticamente los archivos y conservar una copia local en cada móvil; abrir primero la copia local.',
+        'Incorporar visor de fotos, reproductor de vídeo y medición separada del almacenamiento multimedia.',
+        'Limpiar la nube al alcanzar el 90 % después del aviso; eliminar archivos antiguos hasta liberar aproximadamente la mitad del espacio utilizado.',
+        'La limpieza automática solo borra archivos confirmados como descargados en ambos móviles; nunca borra las copias locales.',
+      ]),
+      ('v74', [
+        'Título de compilación: Evitar notificaciones duplicadas al abrir Audiochat.',
+        'Guardar los identificadores de mensajes ya notificados por FCM en segundo plano.',
+        'Evitar que la sincronización de Supabase vuelva a notificar esos mismos mensajes al abrir o reanudar la aplicación.',
+      ]),
+      ('v72', [
+        'Título de compilación: Agrupar notificaciones normales por tema.',
+        'Agrupar mensajes normales en una notificación resumen por tema con contador acumulado.',
+        'Mantener separados los avisos especiales Zumbador, Importante y MUY IMPORTANTE.',
+      ]),
+      ('v70', [
+        'Título de compilación: Configurar tonos de notificación desde Android.',
+        'Permitir elegir los tonos desde los ajustes de canales de notificación de Android.',
+        'Mostrar un asistente inicial para configurar Mensajes normales, Zumbador, Importante y MUY IMPORTANTE.',
+        'Añadir acceso desde Ajustes para cambiar los tonos posteriormente y respetar la selección guardada por Android.',
+      ]),
+      ('v67', [
+        'Título de compilación: Fix sound playback for all special notifications.',
+        'Corregir la reproducción de sonido de las notificaciones especiales usando mensajes FCM de datos y notificaciones locales.',
+        'Mantener los avisos normales en su flujo habitual y evitar cambios en la navegación de las notificaciones.',
+      ]),
+      ('v65', [
+        'Título de compilación: Give each urgent notification its own sound.',
+        'Separar los sonidos de Zumbador, Tema Importante y mensajes MUY IMPORTANTES.',
+        'Generar tonos distintos para cada tipo de aviso y distinguir los mensajes prioritarios del tema Importante.',
+      ]),
+      ('v63', [
+        'Título de compilación: Fix sounds for urgent notifications.',
+        'Corregir canales Android de alertas urgentes que podían quedarse silenciosos por la configuración inmutable de canales antiguos.',
+        'Crear canales versionados nuevos para recuperar los tonos de Zumbador e Importante sin alterar el canal normal.',
+      ]),
+      ('v61', [
+        'Título de compilación: Fix notification taps to open the matching chat.',
+        'Corregir la navegación al pulsar una notificación para abrir el tema correspondiente, en lugar de quedarse en la pantalla principal.',
+      ]),
+      ('v60', [
+        'Título de compilación: Restore reliable Android push delivery in background.',
+        'Recuperar la entrega fiable de notificaciones cuando Android mantiene la aplicación en segundo plano o cerrada.',
+        'Conservar los datos del tema, tipo e identificador para dirigir el aviso al chat correcto.',
+        'Evitar que el handler de segundo plano cree una segunda notificación si Android ya ha mostrado la de FCM.',
+      ]),
+      ('v58', [
+        'Título de compilación: Add buzzer and exclusive very-important notifications.',
+        'Añadir el botón Zumbador en la barra superior del tema.',
+        'Incorporar avisos independientes para Zumbador y MUY IMPORTANTE, con canales y tonos propios.',
+        'Hacer que el tema Importante utilice siempre su aviso prioritario.',
+        'Permitir marcar como muy importante un mensaje ya enviado y probar los avisos desde el probador web.',
+      ]),
+      ('v55', [
+        'Título de compilación: Keep audio progress at 100% after playback.',
+        'Corregir la barra de progreso del audio para que permanezca al 100 % cuando termina la reproducción.',
+        'Al volver a reproducir, reiniciar el audio desde el principio.',
+      ]),
+      ('v53', [
+        'Título de compilación: Fix audio playback and summarize notifications by topic.',
+        'Corregir la reproducción de audios propios reiniciando el reproductor antes de cargar otra fuente y usando la URL remota como alternativa si falla la copia local.',
+        'Mostrar en gris el progreso de audios no escuchados y usar el color del tema al escucharlos o reproducirlos.',
+        'Agrupar las notificaciones por tema con un contador de mensajes nuevos y limpiar el contador al entrar en el tema.',
+      ]),
+      ('v50', [
+        'Título de compilación: Fix tester audio recording with click toggle.',
+        'Simplificar la grabación del probador web: un toque para iniciar y otro para detener y enviar.',
+        'Evitar inicios duplicados y detener el micrófono correctamente al terminar o si ocurre un error.',
+      ]),
+      ('v48', [
+        'Título de compilación: Add WhatsApp-style voice recording controls.',
+        'Mejorar las notas de voz al estilo WhatsApp: pausar y reanudar la grabación.',
+        'Mostrar una preescucha al detener, con opciones para escuchar, descartar o enviar.',
+        'Enviar la grabación como un único mensaje de audio.',
+      ]),
+      ('v46', [
+        'Título de compilación: Add protected reset and per-topic notification grouping.',
+        'Añadir la opción protegida Borrar todos los datos en Ajustes, con dos confirmaciones.',
+        'Restringir el borrado completo al dispositivo autorizado y limpiar también los datos locales del dispositivo que lo ejecuta.',
+        'Agrupar las notificaciones por tema en Android y añadir la función segura de reinicio de datos en el servidor.',
+      ]),
+      ('v39', [
+        'Título de compilación: Show chat name and message type in notifications.',
+        'Mostrar el nombre del tema en el título de las notificaciones.',
+        'Incluir remitente y vista previa en mensajes de texto e identificar claramente los mensajes de voz.',
+        'Marcar visualmente los mensajes importantes y evitar avisos duplicados en primer plano.',
+      ]),
+      ('v37', [
+        'Título de compilación: Integrar notificaciones push Firebase y corregir versión de APK de prueba.',
+        'Incorporar Firebase Cloud Messaging para enviar notificaciones push a los móviles.',
+        'Registrar y renovar los tokens de cada dispositivo y gestionar el registro al entrar o salir de una sala.',
+        'Añadir el envío seguro de avisos desde Supabase mediante funciones de servidor.',
+        'Corregir la versión de la APK de prueba para que el sistema de actualizaciones pueda identificarla.',
+      ]),
+      ('v22', [
+        'Título de compilación: Responder deslizando un mensaje y tics de enviado/visto/escuchado.',
+        'Permitir responder a un mensaje deslizando sobre él.',
+        'Mostrar indicadores de estado del mensaje: enviado, visto y escuchado.',
+      ]),
+      ('v21', [
+        'Título de compilación: Probador web: simula al amigo enviando textos y audios.',
+        'Crear un probador web para simular al otro participante y enviar mensajes de texto y audios durante las pruebas.',
+      ]),
+      ('v20', [
+        'Título de compilación: Bandeja de salida: los mensajes no se pierden al enviar sin internet.',
+        'Añadir una bandeja de salida para conservar los mensajes cuando no hay conexión.',
+        'Reintentar el envío al recuperar internet para evitar que los mensajes se pierdan.',
+      ]),
+      ('v19', [
+        'Título de compilación: Update pubspec.yaml.',
+        'Ajuste de pubspec.yaml para el paquete Flutter. El título de esa compilación no documenta una función nueva concreta.',
+      ]),
+      ('v15', [
+        'Título de compilación: Tema Importante con avisos parpadeantes, mensajes muy importantes y botón al primer audio sin escuchar.',
+        'Añadir el tema Importante con avisos visuales destacados.',
+        'Permitir marcar mensajes como MUY IMPORTANTES y añadir acceso rápido al primer audio no escuchado.',
+      ]),
+      ('v14', [
+        'Título de compilación: Apariencia personalizable (cabecera, fondo, letra, burbujas), confirmación al cambiar código y pantalla de carga.',
+        'Personalizar cabecera, fondo, tamaño de letra y aspecto de las burbujas.',
+        'Pedir confirmación al cambiar el código de sala y añadir una pantalla de carga.',
+      ]),
+      ('v13', [
+        'Título de compilación: Tamaño en cada mensaje, audios del mismo ancho, 20 días fijos y keepalive diario.',
+        'Mostrar el tamaño en cada mensaje y mantener los controles de audio con un ancho uniforme.',
+        'Fijar la retención de audios en 20 días y añadir una comprobación diaria para mantener Supabase activo.',
+      ]),
+      ('v12', [
+        'Título de compilación: Tema morado oscuro, fondo por chat (local) y recuperar audios caducados pidiéndolos al otro móvil.',
+        'Añadir el tema morado oscuro y permitir un fondo local distinto por conversación.',
+        'Permitir recuperar un audio caducado solicitando una copia al otro móvil.',
+      ]),
+      ('v11', [
+        'Título de compilación: Arreglar build: desactivar lint vital (se rompe en file_selector_android).',
+        'Corregir un fallo de compilación provocado por la comprobación lint de file_selector_android para volver a generar la APK.',
+      ]),
+      ('v8', [
+        'Título de compilación: Grabar audios en calidad de voz (mono, 48 kbps) para que pesen menos.',
+        'Reducir el tamaño de las notas de voz usando audio mono a 48 kbps, manteniendo calidad adecuada para voz.',
+      ]),
+      ('v7', [
+        'Título de compilación: Borrar mensajes (selección múltiple, todos) y temas enteros.',
+        'Permitir seleccionar y borrar varios mensajes, borrar todos los mensajes y eliminar temas completos.',
+      ]),
+      ('v6', [
+        'Título de compilación: Chat tipo WhatsApp, orden correcto, no escuchados, botón de actualizar y firma fija.',
+        'Mejorar la interfaz del chat al estilo WhatsApp y corregir el orden de los mensajes.',
+        'Añadir indicadores de mensajes no escuchados y el botón para buscar actualizaciones.',
+        'Estabilizar la firma de la APK para permitir instalar actualizaciones sin desinstalar la aplicación.',
+      ]),
+      ('v5', [
+        'Título de compilación: Limpiar la URL de Supabase (quita rutas sobrantes).',
+        'Corregir la dirección de conexión de Supabase para evitar rutas sobrantes y errores de conexión.',
+      ]),
+      ('v4', [
+        'Primera versión publicada de Audiochat.',
+        'Crear la aplicación Flutter de chat por temas con notas de voz y conexión a Supabase.',
+        'Añadir el primer workflow de GitHub Actions para compilar la APK.',
+        'Corregir el primer problema de compilación relacionado con la dependencia record_linux.',
+      ]),
+    ];
+    showDialog<void>(context: context, builder: (c) => AlertDialog(
+      title: const Text('Novedades de Audiochat'),
+      content: SizedBox(width: double.maxFinite, child: ListView(shrinkWrap: true, children: [
+        const Text('Historial de versiones publicadas, contrastado con los títulos de las compilaciones de GitHub Actions. Las pruebas repetidas y compilaciones fallidas que nunca se publicaron no aparecen como versiones instalables.', style: TextStyle(fontSize: 12, color: Colors.white70)),
+        const SizedBox(height: 12),
+        for (final version in versions) ...[
+          Text(version.$1, style: const TextStyle(fontWeight: FontWeight.bold, color: kAccent)),
+          const SizedBox(height: 6),
+          for (final item in version.$2) Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('•  '), Expanded(child: Text(item))]),
+          ),
+          const Divider(),
+        ],
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cerrar'))],
+    ));
   }
 
   Future<void> _export() async {
@@ -3053,6 +3450,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => checkUpdate(context),
           ),
           ListTile(
+            leading: const Icon(Icons.new_releases_outlined, color: kAccent),
+            title: const Text('Nuevo'),
+            subtitle: const Text('Todas las novedades acumuladas de Audiochat'),
+            onTap: _showChangelog,
+          ),
+          ListTile(
             leading: const Icon(Icons.logout),
             title: const Text('Cambiar código / nombre'),
             subtitle: Text('Código actual: $room · Nombre: $myName'),
@@ -3260,6 +3663,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _mediaLoading = false;
   bool _mediaBusy = false;
   final textC = TextEditingController();
+  final _textFocus = FocusNode();
   final rec = AudioRecorder();
   final selected = <String>{}; // ids de mensajes seleccionados para borrar
   final _scroll = ScrollController();
@@ -3276,6 +3680,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _buzzSending = false;
   final _keys = <String, GlobalKey>{}; // para saltar a un mensaje concreto
   final _mediaReplyCache = <String, Map<String, dynamic>>{};
+  bool _emojiPanelOpen = false;
   String? _hlId; // mensaje resaltado un momento
 
   String get topicId => widget.topic['id'] as String;
@@ -3390,6 +3795,7 @@ String quoteText(Map<String, dynamic> m) {
     previewPlayer?.dispose();
     rec.dispose();
     textC.dispose();
+    _textFocus.dispose();
     super.dispose();
   }
 
@@ -3824,12 +4230,26 @@ String quoteText(Map<String, dynamic> m) {
     if (confirmed != true || destination == null) return;
     final messageIds = chosen.where((m) => m['_media'] != true)
         .map((m) => m['id'] as String).toList();
+    final audioIds = chosen.where((m) => m['_media'] != true && m['kind'] == 'audio')
+        .map((m) => m['id'] as String).toList();
+    final textIds = chosen.where((m) => m['_media'] != true && m['kind'] != 'audio')
+        .map((m) => m['id'] as String).toList();
     final mediaIds = chosen.where((m) => m['_media'] == true)
         .map((m) => m['id'] as String).toList();
     try {
-      if (messageIds.isNotEmpty) {
+      if (textIds.isNotEmpty) {
         await sb.from('messages').update({'topic_id': destination})
-            .eq('room', room).inFilter('id', messageIds);
+            .eq('room', room).inFilter('id', textIds);
+      }
+      if (audioIds.isNotEmpty) {
+        final response = await sb.functions.invoke('move-messages', body: {
+          'room': room, 'device_id': deviceId,
+          'from_topic_id': topicId, 'to_topic_id': destination,
+          'message_ids': audioIds,
+        });
+        if (response.status < 200 || response.status >= 300) {
+          throw Exception('El servidor no pudo mover los audios');
+        }
       }
       if (mediaIds.isNotEmpty) {
         await mediaService.moveToTopic(
@@ -4308,62 +4728,48 @@ String quoteText(Map<String, dynamic> m) {
     );
   }
 
-  void _showEmojiPicker() {
-    const emojis = [
-      '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😍','🥰',
-      '😘','😎','🤔','🙄','😴','😭','😡','🥳','🤗','🤝','👏','👍',
-      '👎','❤️','🧡','💛','💚','💙','💜','🖤','💔','🔥','✨','🎉',
-      '💯','🙏','👌','🤌','💪','👀','🐱','🐶','🍕','☕','⚽','🏍️',
-    ];
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: kBarDark,
-      isScrollControlled: true,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  const Expanded(child: Text('Emojis', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
-                  IconButton(onPressed: () => Navigator.pop(sheetContext), icon: const Icon(Icons.close)),
-                ],
-              ),
-              SizedBox(
-                height: 230,
-                child: GridView.builder(
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 8, mainAxisSpacing: 4, crossAxisSpacing: 4,
-                  ),
-                  itemCount: emojis.length,
-                  itemBuilder: (_, index) => InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () {
-                      final value = emojis[index];
-                      final current = textC.value;
-                      final selection = current.selection;
-                      final start = selection.isValid ? selection.start : current.text.length;
-                      final end = selection.isValid ? selection.end : current.text.length;
-                      final updated = current.text.replaceRange(start, end, value);
-                      textC.value = TextEditingValue(
-                        text: updated,
-                        selection: TextSelection.collapsed(offset: start + value.length),
-                      );
-                      setState(() {});
-                      Navigator.pop(sheetContext);
-                    },
-                    child: Center(child: Text(emojis[index], style: const TextStyle(fontSize: 25))),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  static const _chatEmojis = [
+    '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','😊','😍','🥰','😘','😎','🤔','🙄','😴','😭','😡','🥳','🤗','🤝','👏','👍','👎','❤️','🧡','💛','💚','💙','💜','🖤','💔','🔥','✨','🎉','💯','🙏','👌','🤌','💪','👀','🐱','🐶','🍕','☕','⚽','🏍️','💀','🤯','🥹','😇','😏','😜','🤩','🥺','😤','🤬','🤮','🤧','😷','🤒','🤕','💩','👻','👽','🤖','🎃','❤️‍🔥','💖','💘','💝','💞','💕','💫','⭐','🌟','⚡','☀️','🌙','🌈','☔','❄️','🌹','🌻','🍀','🍻','🍔','🍟','🍿','🎂','🎁','🎮','🎧','🎵','🎤','🏆','🚗','✈️','🚀','🏀','🎯','💻','📱','💡','🔧'
+  ];
+
+  void _toggleEmojiPanel() {
+    if (_emojiPanelOpen) {
+      setState(() => _emojiPanelOpen = false);
+      _textFocus.requestFocus();
+    } else {
+      FocusScope.of(context).unfocus();
+      setState(() => _emojiPanelOpen = true);
+    }
   }
+
+  Widget _emojiPanel() => Container(
+    height: 245, color: kBarDark, padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+    child: Column(children: [
+      Row(children: [
+        const Expanded(child: Text('EMOJIS', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white70))),
+        IconButton(tooltip: 'Volver al teclado', onPressed: () { setState(() => _emojiPanelOpen = false); _textFocus.requestFocus(); }, icon: const Icon(Icons.keyboard_alt_outlined)),
+        IconButton(tooltip: 'Cerrar emojis y volver al teclado', onPressed: () { setState(() => _emojiPanelOpen = false); _textFocus.requestFocus(); }, icon: const Icon(Icons.close)),
+      ]),
+      Expanded(child: GridView.builder(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 8, mainAxisSpacing: 2, crossAxisSpacing: 2),
+        itemCount: _chatEmojis.length,
+        itemBuilder: (_, index) => InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () {
+            final value = _chatEmojis[index];
+            final current = textC.value;
+            final selection = current.selection;
+            final start = selection.isValid ? selection.start : current.text.length;
+            final end = selection.isValid ? selection.end : current.text.length;
+            final updated = current.text.replaceRange(start, end, value);
+            textC.value = TextEditingValue(text: updated, selection: TextSelection.collapsed(offset: start + value.length));
+            setState(() {});
+          },
+          child: Center(child: Text(_chatEmojis[index], style: const TextStyle(fontSize: 25))),
+        ),
+      )),
+    ]),
+  );
 
   Widget _inputBar() {
     return SafeArea(
@@ -4446,12 +4852,14 @@ String quoteText(Map<String, dynamic> m) {
                   ),
                   IconButton(
                     tooltip: 'Insertar emoji',
-                    onPressed: _showEmojiPicker,
+                    onPressed: _toggleEmojiPanel,
                     icon: const Icon(Icons.emoji_emotions_outlined),
                   ),
                   Expanded(
                     child: TextField(
                       controller: textC,
+                      focusNode: _textFocus,
+                      onTap: () { if (_emojiPanelOpen) setState(() => _emojiPanelOpen = false); },
                       minLines: 1,
                       maxLines: 4,
                       textCapitalization: TextCapitalization.sentences,
@@ -4722,7 +5130,7 @@ String quoteText(Map<String, dynamic> m) {
               color: kBarDark,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: [if (replyTo != null) _replyStrip(), _inputBar()],
+                children: [if (replyTo != null) _replyStrip(), if (_emojiPanelOpen) _emojiPanel(), _inputBar()],
               ),
             ),
           ],
@@ -5430,7 +5838,7 @@ class _BubbleState extends State<Bubble> {
                     children: [
                       Text(
                         isAudio
-                            ? '${fmt(dur.inSeconds)} · $sizeLabel · $time'
+                            ? '${fmt(pos.inSeconds)} / ${fmt(dur.inSeconds)} · $sizeLabel · $time'
                             : '$sizeLabel · $time',
                         style: const TextStyle(fontSize: 11, color: Colors.white60),
                       ),
