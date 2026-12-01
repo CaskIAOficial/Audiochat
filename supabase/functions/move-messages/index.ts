@@ -55,7 +55,7 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Invalid move request" }, { status: 400, headers: cors });
     }
 
-    const { data: sender, error: senderError } = await supabase.from("push_tokens")
+    const { data: sender, error: senderError } = await supabase.from("room_members")
       .select("device_id").eq("room", room).eq("user_id", auth.user.id).maybeSingle();
     if (senderError) throw senderError;
     if (!sender || sender.device_id !== deviceId) {
