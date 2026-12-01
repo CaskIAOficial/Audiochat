@@ -1734,125 +1734,24 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
     );
     if (ok == true) {
       if (!context.mounted) return;
-      final downloaded = ValueNotifier<int>(0);
-      final total = ValueNotifier<int>(-1);
-      final stage = ValueNotifier<String>('Conectando con GitHub…');
-      final dialogFuture = showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: Text('Actualizando Audiochat v$latest'),
-          content: ValueListenableBuilder<int>(
-            valueListenable: downloaded,
-            builder: (context, bytes, _) => ValueListenableBuilder<int>(
-              valueListenable: total,
-              builder: (context, expected, _) => ValueListenableBuilder<String>(
-                valueListenable: stage,
-                builder: (context, label, _) {
-                  final known = expected > 0;
-                  final percent = known ? (bytes / expected).clamp(0.0, 1.0).toDouble() : null;
-                  final mb = (bytes / (1024 * 1024)).toStringAsFixed(1);
-                  final totalMb = known
-                      ? ' de ${(expected / (1024 * 1024)).toStringAsFixed(1)} MB'
-                      : '';
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(label),
-                      const SizedBox(height: 16),
-                      LinearProgressIndicator(value: percent),
-                      const SizedBox(height: 10),
-                      Text(known
-                          ? '${(percent! * 100).toStringAsFixed(0)} % · $mb$totalMb'
-                          : '$mb MB descargados'),
-                    ],
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
-      );
-      final downloadClient = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 30)
-        ..idleTimeout = const Duration(seconds: 60);
-      var dialogClosed = false;
-      void closeProgressDialog() {
-        if (dialogClosed) return;
-        dialogClosed = true;
-        if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-      }
       try {
-        stage.value = 'Descargando el APK desde GitHub…';
-        final request = await downloadClient.getUrl(Uri.parse(url));
-        request.followRedirects = true;
-        request.maxRedirects = 10;
-        request.headers.set(HttpHeaders.acceptHeader, '*/*');
-        final response = await request.close();
-        if (response.statusCode != HttpStatus.ok) {
-          await response.drain();
-          throw HttpException('GitHub respondió HTTP ${response.statusCode}');
+        final downloadId = await const MethodChannel('audiochat/app_update')
+            .invokeMethod<int>('enqueueApkDownload', {
+          'url': url,
+          'version': latest,
+        });
+        if (downloadId == null || downloadId <= 0) {
+          throw Exception('Android no pudo iniciar la descarga.');
         }
-        total.value = response.contentLength;
-        final temp = await getTemporaryDirectory();
-        final apkFile = File('${temp.path}/audiochat-update-v$latest.apk');
-        if (await apkFile.exists()) await apkFile.delete();
-        final sink = apkFile.openWrite();
-        var received = 0;
-        try {
-          await for (final chunk in response) {
-            received += chunk.length;
-            downloaded.value = received;
-            sink.add(chunk);
-          }
-          await sink.flush();
-        } finally {
-          await sink.close();
+        if (context.mounted) {
+          snack(context,
+              'Descarga de Audiochat v$latest iniciada. Continuará aunque cierres la aplicación. Consulta la notificación de Android para ver el progreso y abrir el instalador al terminar.');
         }
-        final actualLength = await apkFile.length();
-        if (received < 10 * 1024 * 1024 ||
-            actualLength != received ||
-            (total.value > 0 && received != total.value)) {
-          await apkFile.delete();
-          throw FormatException(
-            'El APK llegó incompleto (${(received / (1024 * 1024)).toStringAsFixed(1)} MB).',
-          );
-        }
-        final header = await apkFile.openRead(0, 4).fold<List<int>>(
-          <int>[],
-          (all, part) => all..addAll(part),
-        );
-        if (header.length < 4 || header[0] != 0x50 || header[1] != 0x4b) {
-          await apkFile.delete();
-          throw const FormatException(
-            'GitHub no ha entregado un APK válido. No se instalará un archivo incorrecto.',
-          );
-        }
-        stage.value = 'Descarga completa. Abriendo el instalador de Android…';
-        final result = await OpenFilex.open(
-          apkFile.path,
-          type: 'application/vnd.android.package-archive',
-        );
-        if (result.type != ResultType.done) {
-          throw Exception(
-            'Android no pudo abrir el instalador: ${result.message}. '
-            'Comprueba que Audiochat tenga permiso para instalar aplicaciones desconocidas.',
-          );
-        }
-        closeProgressDialog();
-        snack(context,
-            'APK descargado. Si Android lo solicita, confirma la instalación de Audiochat v$latest.');
       } catch (e) {
-        closeProgressDialog();
-        if (context.mounted) snack(context, 'No se pudo actualizar Audiochat: $e');
-      } finally {
-        downloadClient.close(force: true);
-        downloaded.dispose();
-        total.dispose();
-        stage.dispose();
+        if (context.mounted) {
+          snack(context, 'No se pudo iniciar la descarga en segundo plano: $e');
+        }
       }
-      await dialogFuture;
     }
   } catch (e) {
     if (context.mounted && !silent) snack(context, 'Error al buscar actualización: $e');
