@@ -682,9 +682,11 @@ Future<void> _updatePlaybackNotification() async {
       category: AndroidNotificationCategory.transport,
       ongoing: true, autoCancel: false, onlyAlertOnce: true, showWhen: false,
       actions: [
-        const AndroidNotificationAction('player_back', '−10 s'),
-        AndroidNotificationAction('player_toggle', playing ? 'Pausar' : 'Reproducir'),
-        const AndroidNotificationAction('player_forward', '+10 s'),
+        AndroidNotificationAction(
+          'player_toggle',
+          playing ? 'Pausar' : 'Reproducir',
+          showsUserInterface: true,
+        ),
       ],
     )),
   );
@@ -1454,7 +1456,11 @@ Future<bool> importBackup() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
-  // Persistencia global: sigue registrando la posición aunque el usuario salga del tema.
+  // Un proceso nuevo significa que la app se cerró por completo: no restaurar
+  // el último tema ni reanudar automáticamente el audio de la sesión anterior.
+  await _clearSavedPlayback();
+  await notifier.cancel(_playerNotificationId);
+  // Persistencia global: sigue registrando la posición mientras la app permanece viva.
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
     _sharedPlayerTick.value++;
