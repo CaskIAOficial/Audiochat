@@ -4638,9 +4638,39 @@ String quoteText(Map<String, dynamic> m) {
     }
   }
 
+  /// Muestra el límite antes de abrir cualquier selector del sistema.
+  /// El usuario debe cerrar el aviso expresamente para que aparezca la cámara
+  /// o el selector de archivos; así el aviso nunca queda oculto detrás.
+  Future<bool> _showMediaLimitNotice() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.info_outline, size: 32),
+        title: const Text('Límite de tamaño'),
+        content: const Text(
+          'Puedes enviar fotos, vídeos y documentos de hasta 45 MB por archivo. '
+          'Los archivos que superen ese tamaño no se podrán enviar.\n\n'
+          'Pulsa «Continuar» para abrir la cámara o elegir un archivo.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Continuar'),
+          ),
+        ],
+      ),
+    );
+    return accepted == true;
+  }
+
   Future<void> _pickAndSendMedia(String kind) async {
     if (_mediaBusy) return;
-    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    if (!await _showMediaLimitNotice() || !mounted) return;
     final selectedFile = kind == 'document'
         ? await openFile()
         : await openFile(acceptedTypeGroups: [
@@ -4658,7 +4688,7 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _captureMedia(String kind) async {
     if (_mediaBusy) return;
-    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    if (!await _showMediaLimitNotice() || !mounted) return;
     try {
       final picker = ImagePicker();
       final XFile? captured = kind == 'photo'
