@@ -6004,7 +6004,7 @@ class _BubbleState extends State<Bubble> {
                                 )
                               : Icon(
                                   _transcription == null
-                                      ? Icons.transcribe
+                                      ? Icons.text_snippet
                                       : (_transcriptionExpanded ? Icons.expand_less : Icons.expand_more),
                                   size: 17,
                                 ),
