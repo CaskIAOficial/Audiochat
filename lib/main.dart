@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
+import 'package:whisper_ggml/whisper_ggml.dart';
 import 'media_service.dart';
 
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
@@ -34,6 +35,8 @@ const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
+// Motor Whisper local: el modelo Tiny se descarga una vez por móvil y se ejecuta sin nube.
+final WhisperController _whisperController = WhisperController();
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
@@ -2894,10 +2897,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _showChangelog() {
     const versions = <(String, List<String>)>[
       ('v81 · En preparación', [
-        'Título de compilación: Audiochat v81: correcciones del reproductor y avisos de actualización.',
+        'Título de compilación: Audiochat v81: correcciones del reproductor, avisos de actualización y transcripción de audios.',
         'Corregir el botón Pausar/Reproducir de la notificación de Android y dejar únicamente ese control; eliminar avanzar y retroceder 10 segundos.',
         'Al cerrar completamente Audiochat y abrirlo de nuevo, entrar en la pantalla principal sin restaurar el chat ni reanudar el audio de la sesión anterior. Mantener el reproductor al pasar a segundo plano.',
         'Mostrar una exclamación roja parpadeante junto al engranaje de Ajustes y junto a Buscar actualización mientras haya una nueva versión con APK disponible; retirar los avisos cuando la versión instalada esté al día.',
+        'Añadir transcripción de notas de voz con Whisper Tiny ejecutado localmente en cada móvil; descargar el modelo bajo demanda, mostrar el texto debajo del audio y permitir desplegarlo u ocultarlo. Guardar la transcripción localmente para no repetir el reconocimiento.',
       ]),
       ('v80 · En preparación', [
         'Título de compilación: Audiochat v80: avisos al mover audios, emojis y reproductor.',
@@ -5504,6 +5508,10 @@ class _BubbleState extends State<Bubble> {
   Duration dur = Duration.zero;
   double speed = prefs.getDouble('speed') ?? 1.0;
   double _dx = 0; // desplazamiento al deslizar para responder
+  String? _transcription;
+  bool _transcriptionExpanded = false;
+  bool _transcribing = false;
+  double _transcriptionProgress = 0;
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
@@ -5520,6 +5528,7 @@ class _BubbleState extends State<Bubble> {
     localTick.addListener(_tick);
     requestsNotifier.addListener(_tick);
     if (isAudio) {
+      _loadSavedTranscription();
       _bindSharedPlayer();
       if (prefs.getString(_savedPlaybackIdKey) == id &&
           prefs.getString(_savedPlaybackTopicKey) == widget.m['topic_id'] &&
@@ -5603,6 +5612,62 @@ class _BubbleState extends State<Bubble> {
     }
     // El reproductor es compartido y debe seguir vivo al salir del tema.
     super.dispose();
+  }
+
+  String get _transcriptionKey => 'audio_transcription_$id';
+
+  Future<void> _loadSavedTranscription() async {
+    final saved = prefs.getString(_transcriptionKey);
+    if (saved != null && saved.trim().isNotEmpty && mounted) {
+      setState(() => _transcription = saved);
+    }
+  }
+
+  Future<void> _transcribeAudio() async {
+    if (_transcribing || _transcription != null) {
+      if (_transcription != null) {
+        setState(() => _transcriptionExpanded = !_transcriptionExpanded);
+      }
+      return;
+    }
+    setState(() {
+      _transcribing = true;
+      _transcriptionProgress = 0;
+      _transcriptionExpanded = true;
+    });
+    try {
+      var file = await localFile(id);
+      if (!await file.exists()) {
+        final url = widget.m['audio_url'] as String?;
+        if (url == null || url.isEmpty) {
+          throw StateError('Este audio ya no está disponible en este móvil ni en el servidor.');
+        }
+        await _download(id, url);
+        file = await localFile(id);
+      }
+      if (!await file.exists()) {
+        throw StateError('No se pudo descargar el audio para transcribirlo.');
+      }
+      final result = await _whisperController.transcribe(
+        model: WhisperModel.tiny,
+        audioPath: file.path,
+        lang: 'es',
+        onProgress: (percent) {
+          if (mounted) setState(() => _transcriptionProgress = (percent / 100).clamp(0.0, 1.0));
+        },
+      );
+      final text = result?.transcription.text.trim() ?? '';
+      if (text.isEmpty) {
+        throw StateError('No se ha podido reconocer voz en este audio.');
+      }
+      await prefs.setString(_transcriptionKey, text);
+      if (mounted) setState(() => _transcription = text);
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo transcribir el audio: $e');
+      if (mounted) setState(() => _transcriptionExpanded = false);
+    } finally {
+      if (mounted) setState(() => _transcribing = false);
+    }
   }
 
   Future<void> _toggle() async {
@@ -5920,6 +5985,56 @@ class _BubbleState extends State<Bubble> {
                       child: Text('${m['body'] ?? ''}',
                           style: const TextStyle(fontSize: 16)),
                     ),
+                  if (isAudio && !expired) ...[
+                    SizedBox(
+                      width: audioW,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: _transcribing ? null : _transcribeAudio,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: _transcribing
+                              ? const SizedBox(
+                                  width: 14, height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : Icon(
+                                  _transcription == null
+                                      ? Icons.transcribe
+                                      : (_transcriptionExpanded ? Icons.expand_less : Icons.expand_more),
+                                  size: 17,
+                                ),
+                          label: Text(
+                            _transcribing
+                                ? 'Preparando Tiny… ${(_transcriptionProgress * 100).round()}%'
+                                : _transcription == null
+                                    ? 'Transcribir'
+                                    : (_transcriptionExpanded ? 'Ocultar transcripción' : 'Ver transcripción'),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_transcription != null && _transcriptionExpanded)
+                      Container(
+                        width: audioW,
+                        alignment: Alignment.centerLeft,
+                        margin: const EdgeInsets.only(left: 4, bottom: 5),
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: SelectableText(
+                          _transcription!,
+                          style: const TextStyle(fontSize: 13, height: 1.35),
+                        ),
+                      ),
+                  ],
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
