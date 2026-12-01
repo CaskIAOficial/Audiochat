@@ -88,14 +88,14 @@ async function cleanRoom(room: string, quotaBytes: number) {
   const total = rows.reduce((sum, row) => sum + sizeOf(row), 0);
   if (!rows.length || total <= 0) return { room, before_bytes: total, deleted: 0 };
 
-  // Se protege el 40 % más reciente por volumen real aproximado, no por número de mensajes.
+  // Se protege el 30 % más reciente por volumen real aproximado, no por número de mensajes.
   const newest = [...rows].sort((a, b) =>
     new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   );
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
   for (const row of newest) {
-    if (protectedBytes >= total * 0.4) break;
+    if (protectedBytes >= total * 0.3) break;
     protectedIds.add(row.id);
     protectedBytes += sizeOf(row);
   }
@@ -126,7 +126,7 @@ async function cleanRoom(room: string, quotaBytes: number) {
   }
 
   // Al alcanzar el 90 %, intentar liberar el 50 % del volumen actual,
-  // sin tocar nunca los mensajes que forman el 40 % más reciente.
+  // sin tocar nunca los mensajes que forman el 30 % más reciente.
   if (total >= quotaBytes * 0.9) {
     const target = Math.ceil(total * 0.5);
     for (const row of eligible) {
