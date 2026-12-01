@@ -56,11 +56,35 @@ function extension(mime: string) {
   return map[mime] ?? "bin";
 }
 
-async function registerDevice(roomHash: string, deviceId: string) {
+async function registerDevice(roomHash: string, deviceId: string, participantName: string) {
   const { data: room, error: roomError } = await admin.from("media_rooms")
     .upsert({ room_hash: roomHash }, { onConflict: "room_hash" })
     .select("expected_devices").single();
   if (roomError) throw roomError;
+
+  const name = participantName.trim().slice(0, 80);
+  const { data: byName, error: nameError } = name
+    ? await admin.from("media_devices").select("device_id")
+        .eq("room_hash", roomHash).eq("participant_name", name).maybeSingle()
+    : { data: null, error: null };
+  if (nameError) throw nameError;
+
+  // Tras reinstalar, Android conserva ANDROID_ID. Si la versión anterior usaba
+  // un ID aleatorio, localizar su ID anterior por el nombre remitente y sustituirlo.
+  let previousId = byName?.device_id as string | undefined;
+  if (!previousId && name) {
+    const { data: previousMedia, error: previousError } = await admin.from("media_items")
+      .select("sender_device_id").eq("room_hash", roomHash)
+      .eq("sender_name", name).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (previousError) throw previousError;
+    previousId = previousMedia?.sender_device_id as string | undefined;
+  }
+  if (previousId && previousId !== deviceId) {
+    await admin.from("media_download_acks").delete()
+      .eq("room_hash", roomHash).eq("device_id", previousId);
+    await admin.from("media_devices").delete()
+      .eq("room_hash", roomHash).eq("device_id", previousId);
+  }
 
   const { count, error: countError } = await admin.from("media_devices")
     .select("*", { count: "exact", head: true }).eq("room_hash", roomHash);
@@ -72,7 +96,8 @@ async function registerDevice(roomHash: string, deviceId: string) {
     throw new Error("Esta sala ya tiene registrados los dos móviles permitidos.");
   }
   const { error } = await admin.from("media_devices").upsert({
-    room_hash: roomHash, device_id: deviceId, last_seen_at: new Date().toISOString(),
+    room_hash: roomHash, device_id: deviceId, participant_name: name || null,
+    last_seen_at: new Date().toISOString(),
   }, { onConflict: "room_hash,device_id" });
   if (error) throw error;
 }
@@ -137,10 +162,20 @@ async function cleanupOldest(requiredBytes?: number) {
     .order("created_at", { ascending: true });
   if (error) throw error;
 
+  const allItems = items ?? [];
+  const protectedIds = new Set<string>();
+  let protectedBytes = 0;
+  for (const item of [...allItems].reverse()) {
+    if (protectedBytes >= before * 0.4) break;
+    protectedIds.add(item.id);
+    protectedBytes += Number(item.size_bytes || 0);
+  }
+  const safeTarget = Math.min(targetBytes, Math.max(0, before - protectedBytes));
   let freed = 0;
   let deleted = 0;
-  for (const item of items ?? []) {
-    if (freed >= targetBytes) break;
+  for (const item of allItems) {
+    if (freed >= safeTarget) break;
+    if (protectedIds.has(item.id)) continue;
     const { data: room, error: roomError } = await admin.from("media_rooms")
       .select("expected_devices").eq("room_hash", item.room_hash).single();
     if (roomError) throw roomError;
@@ -180,7 +215,7 @@ async function cleanupOldest(requiredBytes?: number) {
       usage_after_bytes: after,
     });
   }
-  return { before, freed, deleted };
+  return { before, freed, deleted, protected_newest_bytes: protectedBytes };
 }
 
 Deno.serve(async (req: Request) => {
@@ -219,12 +254,13 @@ Deno.serve(async (req: Request) => {
 
     const roomCode = req.headers.get("x-audiochat-room") ?? "";
     const deviceId = req.headers.get("x-audiochat-device-id") ?? "";
+    const participantName = req.headers.get("x-audiochat-sender") ?? "";
     if (roomCode.trim().length < 4 || roomCode.length > 128 ||
         deviceId.length < 1 || deviceId.length > 200) {
       return json({ error: "Faltan el código de sala o el identificador del móvil." }, 400);
     }
     const roomHash = await hashRoom(roomCode);
-    await registerDevice(roomHash, deviceId);
+    await registerDevice(roomHash, deviceId, participantName);
 
     if (action === "register") return json({ registered: true });
 
