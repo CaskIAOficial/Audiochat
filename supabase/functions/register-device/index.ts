@@ -82,6 +82,10 @@ Deno.serve(async (req) => {
         .update({ sender_user_id: userId })
         .eq("room", room).eq("sender_id", authorDeviceId).is("sender_user_id", null);
       if (authorError) console.error("Could not backfill historical message author IDs:", authorError);
+      const { error: requestAuthorError } = await admin.from("audio_requests")
+        .update({ requester_user_id: userId })
+        .eq("room", room).eq("requester_id", authorDeviceId).is("requester_user_id", null);
+      if (requestAuthorError) console.error("Could not backfill historical audio request authors:", requestAuthorError);
     }
 
     if (action === "claim") {
