@@ -73,6 +73,12 @@ Deno.serve(async (req) => {
       return Response.json({ error: "La sala ya tiene sus dos participantes o este móvil ya está vinculado." }, { status: 403, headers: cors });
     }
 
+    // Vincula el historial antiguo que todavía guardaba solo el identificador del móvil.
+    const { error: authorError } = await admin.from("messages")
+      .update({ sender_user_id: created.user.id })
+      .eq("room", room).eq("sender_id", device_id).is("sender_user_id", null);
+    if (authorError) console.error("Could not backfill historical message author IDs:", authorError);
+
     return Response.json({ created: true }, { headers: cors });
   } catch (error) {
     console.error("create-account:", error);
