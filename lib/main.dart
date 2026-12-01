@@ -3280,7 +3280,32 @@ class _ChatScreenState extends State<ChatScreen> {
   String get topicId => widget.topic['id'] as String;
 
   /// Resumen corto de un mensaje, para la cita de una respuesta.
-  String quoteText(Map<String, dynamic> m) {
+  String? encodeReplyTarget(Map<String, dynamic>? message) {
+  if (message == null) return null;
+  if (message['_media'] == true) {
+    final snapshot = {
+      'id': message['id'],
+      'sender': message['sender_id'],
+      'sender_name': message['sender_name'],
+      'preview': quoteText(message),
+    };
+    return 'media-reply:${base64Url.encode(utf8.encode(jsonEncode(snapshot)))}';
+  }
+  return message['id'] as String?;
+}
+
+Map<String, dynamic>? decodeMediaReply(String? value) {
+  if (value == null || !value.startsWith('media-reply:')) return null;
+  try {
+    return Map<String, dynamic>.from(
+      jsonDecode(utf8.decode(base64Url.decode(value.substring('media-reply:'.length)))) as Map,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+String quoteText(Map<String, dynamic> m) {
     if (m['_media'] == true) {
       if (m['kind'] == 'photo') return '📷 Foto';
       if (m['kind'] == 'video') return '🎬 Vídeo';
@@ -3639,7 +3664,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final file = File(path);
     try {
       // Un único archivo de audio por mensaje; se conserva el envío en segundo plano.
-      final rid = replyTo?['id'] as String?;
+      final rid = encodeReplyTarget(replyTo);
       await enqueueAudio(topicId, file, duration * 1000, replyTo: rid);
       if (!mounted) return;
       setState(() {
@@ -3679,7 +3704,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = textC.text.trim();
     if (text.isEmpty) return;
     textC.clear();
-    final rid = replyTo?['id'] as String?;
+    final rid = encodeReplyTarget(replyTo);
     setState(() => replyTo = null);
     try {
       await enqueueText(topicId, text, replyTo: rid);
@@ -3743,6 +3768,89 @@ class _ChatScreenState extends State<ChatScreen> {
     snack(context, ids.length == 1
         ? 'Audio marcado como no escuchado en este móvil'
         : '${ids.length} audios marcados como no escuchados en este móvil');
+  }
+
+  Future<void> _moveSelected() async {
+    final chosen = [
+      ...msgs,
+      ...mediaMsgs.map((m) => {...m, 'sender_id': m['sender_device_id'], '_media': true}),
+    ].where((m) => selected.contains(m['id']) && m['_pending'] != true).toList();
+    if (chosen.isEmpty) return;
+    List<Map<String, dynamic>> available = [];
+    try {
+      final rows = await sb.from('topics').select('id,name,emoji')
+          .eq('room', room).order('created_at', ascending: true);
+      available = (rows as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .where((t) => t['id'] != topicId)
+          .toList();
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudieron cargar los temas: $e');
+      return;
+    }
+    if (available.isEmpty) {
+      snack(context, 'No hay otro tema al que mover estos mensajes');
+      return;
+    }
+    String? targetId;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, refreshDialog) => AlertDialog(
+          title: const Text('Mover mensajes a otro tema'),
+          content: DropdownButtonFormField<String>(
+            value: targetId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Tema de destino'),
+            items: [
+              for (final t in available)
+                DropdownMenuItem<String>(
+                  value: t['id'] as String,
+                  child: Text('${t['emoji'] ?? '💬'} ${t['name'] ?? 'Tema'}'),
+                ),
+            ],
+            onChanged: (value) => refreshDialog(() => targetId = value),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: targetId == null ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Mover'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final destination = targetId;
+    if (destination == null) return;
+    final messageIds = chosen.where((m) => m['_media'] != true)
+        .map((m) => m['id'] as String).toList();
+    final mediaIds = chosen.where((m) => m['_media'] == true)
+        .map((m) => m['id'] as String).toList();
+    try {
+      if (messageIds.isNotEmpty) {
+        await sb.from('messages').update({'topic_id': destination})
+            .eq('room', room).inFilter('id', messageIds);
+      }
+      if (mediaIds.isNotEmpty) {
+        await mediaService.moveToTopic(
+          room: room, deviceId: deviceId, fromTopicId: topicId,
+          toTopicId: destination, mediaIds: mediaIds,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        msgs.removeWhere((m) => messageIds.contains(m['id']));
+        mediaMsgs.removeWhere((m) => mediaIds.contains(m['id']));
+        selected.clear();
+      });
+      unawaited(_refreshMedia());
+      final target = available.firstWhere((t) => t['id'] == destination);
+      snack(context, '${chosen.length} mensaje(s) movido(s) a ${target['name']}');
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudieron mover todos los mensajes: $e');
+      unawaited(_refreshMedia());
+    }
   }
 
   Future<void> _copySelected() async {
@@ -4369,6 +4477,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     icon: const Icon(Icons.copy),
                     onPressed: _copySelected,
                   ),
+                  IconButton(
+                    tooltip: 'Mover al tema…',
+                    icon: const Icon(Icons.drive_file_move_outline),
+                    onPressed: _moveSelected,
+                  ),
                   if (selectedReceivedAudioIds.isNotEmpty)
                     IconButton(
                       tooltip: 'Marcar como no escuchado (solo en este móvil)',
@@ -4457,7 +4570,8 @@ class _ChatScreenState extends State<ChatScreen> {
                             final id = m['id'] as String;
                             final isPend = m['_pending'] == true;
                             final rid = m['reply_to'] as String?;
-                            final orig = rid == null
+                            final mediaReply = decodeMediaReply(rid);
+                            final orig = rid == null || mediaReply != null
                                 ? null
                                 : msgs.cast<Map<String, dynamic>?>().firstWhere(
                                     (x) => x!['id'] == rid,
@@ -4466,6 +4580,10 @@ class _ChatScreenState extends State<ChatScreen> {
                               return MediaBubble(
                                 key: ValueKey('media_$id'),
                                 message: m,
+                                selecting: selected.isNotEmpty,
+                                selected: selected.contains(id),
+                                onToggle: () => _toggleSelect(id),
+                                onReply: () => setState(() => replyTo = m),
                               );
                             }
                             return Bubble(
@@ -4474,12 +4592,15 @@ class _ChatScreenState extends State<ChatScreen> {
                               highlight: _hlId == id,
                               quote: rid == null
                                   ? null
-                                  : (orig == null
-                                      ? ('', 'Mensaje eliminado')
-                                      : (orig['sender_id'] == deviceId
-                                          ? 'Tú'
-                                          : '${orig['sender_name']}',
-                                          quoteText(orig))),
+                                  : mediaReply != null
+                                      ? (mediaReply['sender'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                          mediaReply['preview'] as String)
+                                      : (orig == null
+                                          ? ('', 'Mensaje eliminado')
+                                          : (orig['sender_id'] == deviceId
+                                              ? 'Tú'
+                                              : '${orig['sender_name']}',
+                                              quoteText(orig))),
                               onQuoteTap: rid == null || orig == null
                                   ? null
                                   : () => _goToMessage(rid),

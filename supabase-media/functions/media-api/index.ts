@@ -279,6 +279,39 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (action === "move_topic") {
+      const fromTopicId = req.headers.get("x-audiochat-topic-id") ?? "";
+      const toTopicId = req.headers.get("x-audiochat-to-topic-id") ?? "";
+      if (!/^[0-9a-f-]{36}$/i.test(fromTopicId) ||
+          !/^[0-9a-f-]{36}$/i.test(toTopicId) || fromTopicId === toTopicId) {
+        return json({ error: "Tema de destino no válido" }, 400);
+      }
+      const payload = await req.json().catch(() => ({}));
+      const mediaIds = Array.isArray(payload?.media_ids)
+        ? [...new Set(payload.media_ids.filter((id: unknown) =>
+            typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)))]
+        : [];
+      if (mediaIds.length === 0 || mediaIds.length > 300 ||
+          mediaIds.length !== payload.media_ids.length) {
+        return json({ error: "Selección de archivos no válida" }, 400);
+      }
+      const { data: existing, error: findError } = await admin.from("media_items")
+        .select("id").eq("room_hash", roomHash).eq("topic_id", fromTopicId)
+        .in("id", mediaIds);
+      if (findError) throw findError;
+      if ((existing ?? []).length !== mediaIds.length) {
+        return json({ error: "Uno o varios archivos ya no están en el tema de origen" }, 409);
+      }
+      const { data: moved, error: moveError } = await admin.from("media_items")
+        .update({ topic_id: toTopicId }).eq("room_hash", roomHash)
+        .eq("topic_id", fromTopicId).in("id", mediaIds).select("id");
+      if (moveError) throw moveError;
+      if ((moved ?? []).length !== mediaIds.length) {
+        return json({ error: "No se pudieron mover todos los archivos" }, 409);
+      }
+      return json({ moved: moved.length });
+    }
+
     if (action === "list") {
       const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "Tema no válido" }, 400);
