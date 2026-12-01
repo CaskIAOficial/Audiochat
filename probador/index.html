@@ -132,7 +132,25 @@ async function poll(){
       if(x.important===true){
         const badge=document.createElement('small'); badge.textContent='❗ MUY IMPORTANTE'; badge.style.color='#f87171'; d.appendChild(badge);
       }
-      if(x.kind==='audio' && x.audio_url){ const a = document.createElement('audio'); a.controls = true; a.preload='none'; a.src = x.audio_url; d.appendChild(a); }
+      if(x.kind==='audio' && x.audio_url){
+        const a = document.createElement('audio'); a.controls = true; a.preload='none';
+        d.appendChild(a);
+        try{
+          const u = new URL(x.audio_url);
+          const marker = '/audios/';
+          const at = u.pathname.indexOf(marker);
+          if(at < 0) throw new Error('Ruta de audio no válida');
+          const objectPath = decodeURIComponent(u.pathname.slice(at + marker.length));
+          const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+          const signedResponse = await api('/storage/v1/object/sign/audios/'+encodedPath, {
+            method:'POST',
+            headers:hdr({'Content-Type':'application/json'}),
+            body:JSON.stringify({expiresIn:3600})
+          });
+          const signed = await signedResponse.json();
+          a.src = base + '/storage/v1' + signed.signedURL;
+        }catch(e){ a.title='No se pudo obtener el enlace seguro del audio'; }
+      }
       else d.appendChild(document.createTextNode(x.body || (x.kind==='audio' ? '(audio caducado)' : '')));
       if(x.sender_id===sid && x.important!==true){
         const imp=document.createElement('button'); imp.type='button'; imp.className='sec'; imp.style.width='auto'; imp.style.fontSize='12px';
