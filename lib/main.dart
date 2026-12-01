@@ -4816,12 +4816,12 @@ class _MediaBubbleState extends State<MediaBubble> {
         child: Align(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
-          color: widget.selected ? kAccent.withValues(alpha: 0.28) : Colors.transparent,
           margin: EdgeInsets.fromLTRB(4, 4, 4, 4),
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
             color: bubbleColor(m['topic_id'] as String, mine),
             borderRadius: BorderRadius.circular(14),
+            border: widget.selected ? Border.all(color: kAccent, width: 2) : null,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
