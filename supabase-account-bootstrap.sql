@@ -38,6 +38,10 @@ from (
 ) ranked
 on conflict (room, slot) do nothing;
 
+alter table public.messages add column if not exists sender_user_id uuid references auth.users(id) on delete set null default auth.uid();
+create index if not exists messages_room_sender_user_idx
+  on public.messages (room, sender_user_id, created_at);
+
 create table if not exists public.room_members (
   room text not null,
   slot smallint not null check (slot between 1 and 2),
