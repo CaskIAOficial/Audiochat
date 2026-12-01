@@ -2902,6 +2902,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'Al cerrar completamente Audiochat y abrirlo de nuevo, entrar en la pantalla principal sin restaurar el chat ni reanudar el audio de la sesión anterior. Mantener el reproductor al pasar a segundo plano.',
         'Mostrar una exclamación roja parpadeante junto al engranaje de Ajustes y junto a Buscar actualización mientras haya una nueva versión con APK disponible; retirar los avisos cuando la versión instalada esté al día.',
         'Añadir transcripción de notas de voz con Whisper Tiny ejecutado localmente en cada móvil; descargar el modelo bajo demanda, mostrar el texto debajo del audio y permitir desplegarlo u ocultarlo. Guardar la transcripción localmente para no repetir el reconocimiento.',
+        'Guardar automáticamente las fotos y vídeos recibidos también en la galería del móvil, en los álbumes Pictures/Audiochat y Movies/Audiochat, además de conservar la copia privada que usa la aplicación. Al actualizar, publicar también los archivos que ya estaban descargados localmente.'
       ]),
       ('v80 · En preparación', [
         'Título de compilación: Audiochat v80: avisos al mover audios, emojis y reproductor.',
