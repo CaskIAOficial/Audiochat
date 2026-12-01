@@ -35,6 +35,12 @@ final mediaService = MediaService.instance;
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 String? _sharedPlayingMessageId;
+bool _restoringSavedPlayback = false;
+String? _restoreAttemptedId;
+int _lastPlaybackWriteMs = 0;
+const _savedPlaybackIdKey = 'saved_playback_message_id';
+const _savedPlaybackTopicKey = 'saved_playback_topic_id';
+const _savedPlaybackPositionKey = 'saved_playback_position_ms';
 final ValueNotifier<int> mediaUsedBytes = ValueNotifier<int>(0);
 final ValueNotifier<int> mediaQuotaBytes = ValueNotifier<int>(1024 * 1024 * 1024);
 
@@ -111,6 +117,7 @@ Future<void> _openSystemNotificationChannel(String channelId) async =>
 String? openTopicId; // tema abierto ahora mismo (para no notificar de ese)
 String? _pendingNotificationTopicId;
 Set<String> _heard = {}; // ids de mensajes ya escuchados / vistos
+Set<String> _unheardOverrides = {}; // volver a marcar como no escuchado, solo en este móvil
 bool storageDeleteBlocked = false; // falta el permiso de borrado en Supabase
 bool _firebaseReady = false;
 bool _appInForeground = true;
@@ -570,15 +577,61 @@ Set<String> unavailableIds() => {
 List<Map<String, dynamic>> sorted(List<Map<String, dynamic>> d) =>
     [...d]..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
 
-bool isHeard(String id) => _heard.contains(id);
+bool isHeard(String id) => _heard.contains(id) && !_unheardOverrides.contains(id);
+
 void markHeard(Iterable<String> ids) {
+  final values = ids.toSet();
   final before = _heard.length;
-  _heard.addAll(ids);
-  if (_heard.length != before) {
+  _heard.addAll(values);
+  _unheardOverrides.removeAll(values);
+  if (_heard.length != before || values.any((id) => !_unheardOverrides.contains(id))) {
     var list = _heard.toList();
     if (list.length > 3000) list = list.sublist(list.length - 3000);
     prefs.setStringList('heard', list);
+    prefs.setStringList('unheard_overrides', _unheardOverrides.toList());
   }
+}
+
+/// Revierte el indicador de escucha únicamente en este dispositivo.
+/// No escribe ni modifica el recibo remoto del otro participante.
+void markUnheard(Iterable<String> ids) {
+  final values = ids.toSet();
+  if (values.isEmpty) return;
+  _heard.removeAll(values);
+  _unheardOverrides.addAll(values);
+  for (final id in values) {
+    _receipts[id]?.remove('heard_at');
+    if (_receipts[id]?.isEmpty == true) _receipts.remove(id);
+  }
+  prefs.setStringList('heard', _heard.toList());
+  prefs.setStringList('unheard_overrides', _unheardOverrides.toList());
+  prefs.setString('receipts', jsonEncode(_receipts.map((k, v) => MapEntry(k, v.toList()))));
+}
+
+Future<void> _saveSharedPlaybackPosition({
+  Duration? position,
+  bool force = false,
+}) async {
+  if (_restoringSavedPlayback) return;
+  final id = _sharedPlayingMessageId;
+  if (id == null) return;
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (!force && now - _lastPlaybackWriteMs < 1000) return;
+  _lastPlaybackWriteMs = now;
+  try {
+    final current = position ?? await _sharedChatAudioPlayer.getCurrentPosition() ?? Duration.zero;
+    await prefs.setString(_savedPlaybackIdKey, id);
+    await prefs.setString(_savedPlaybackTopicKey, openTopicId ?? prefs.getString(_savedPlaybackTopicKey) ?? '');
+    await prefs.setInt(_savedPlaybackPositionKey, current.inMilliseconds);
+  } catch (e) {
+    debugPrint('Audiochat: no se pudo guardar la posición del audio: $e');
+  }
+}
+
+Future<void> _clearSavedPlayback() async {
+  await prefs.remove(_savedPlaybackIdKey);
+  await prefs.remove(_savedPlaybackTopicKey);
+  await prefs.remove(_savedPlaybackPositionKey);
 }
 
 void snack(BuildContext c, String s) =>
@@ -1305,6 +1358,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
   _heard = (prefs.getStringList('heard') ?? []).toSet();
+  _unheardOverrides = (prefs.getStringList('unheard_overrides') ?? []).toSet();
   await loadLocalIds();
   // Limpia la URL por si se copió con algo extra (/rest/v1/, barra final, espacios)
   final u = Uri.parse(_supabaseUrl.trim());
@@ -1433,6 +1487,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appInForeground = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_saveSharedPlaybackPosition(force: true));
+    }
     if (state == AppLifecycleState.resumed) {
       flushOutbox();
       flushReceipts();
@@ -3642,6 +3701,26 @@ class _ChatScreenState extends State<ChatScreen> {
   void _toggleSelect(String id) =>
       setState(() => selected.remove(id) ? null : selected.add(id));
 
+  void _markSelectedUnheard() {
+    final ids = msgs
+        .where((m) =>
+            selected.contains(m['id']) &&
+            m['kind'] == 'audio' &&
+            m['sender_id'] != deviceId)
+        .map((m) => m['id'] as String)
+        .toList();
+    if (ids.isEmpty) return;
+    markUnheard(ids);
+    if (_sharedPlayingMessageId != null && ids.contains(_sharedPlayingMessageId)) {
+      unawaited(_sharedChatAudioPlayer.pause());
+      unawaited(_saveSharedPlaybackPosition(force: true));
+    }
+    setState(selected.clear);
+    snack(context, ids.length == 1
+        ? 'Audio marcado como no escuchado en este móvil'
+        : '${ids.length} audios marcados como no escuchados en este móvil');
+  }
+
   Future<void> _copySelected() async {
     final list = msgs.where((m) => selected.contains(m['id']) && m['kind'] == 'text').toList();
     if (list.isEmpty) {
@@ -4229,6 +4308,13 @@ class _ChatScreenState extends State<ChatScreen> {
         .toList();
     final unheardCount = unheardList.length;
     final anyImpUnheard = unheardList.any((m) => m['important'] == true);
+    final selectedReceivedAudioIds = msgs
+        .where((m) =>
+            selected.contains(m['id']) &&
+            m['kind'] == 'audio' &&
+            m['sender_id'] != deviceId)
+        .map((m) => m['id'] as String)
+        .toList();
     return PopScope(
       canPop: selected.isEmpty,
       onPopInvokedWithResult: (didPop, _) {
@@ -4259,6 +4345,12 @@ class _ChatScreenState extends State<ChatScreen> {
                     icon: const Icon(Icons.copy),
                     onPressed: _copySelected,
                   ),
+                  if (selectedReceivedAudioIds.isNotEmpty)
+                    IconButton(
+                      tooltip: 'Marcar como no escuchado (solo en este móvil)',
+                      icon: const Icon(Icons.mark_email_unread_outlined),
+                      onPressed: _markSelectedUnheard,
+                    ),
                   if (selected.length == 1)
                     IconButton(
                       tooltip: 'Editar mensaje propio',
@@ -4689,7 +4781,48 @@ class _BubbleState extends State<Bubble> {
     dur = Duration(milliseconds: (widget.m['duration_ms'] as int?) ?? 0);
     localTick.addListener(_tick);
     requestsNotifier.addListener(_tick);
-    if (isAudio) _bindSharedPlayer();
+    if (isAudio) {
+      _bindSharedPlayer();
+      if (prefs.getString(_savedPlaybackIdKey) == id &&
+          prefs.getString(_savedPlaybackTopicKey) == widget.m['topic_id'] &&
+          (prefs.getInt(_savedPlaybackPositionKey) ?? 0) > 0) {
+        unawaited(_restoreSavedPlayback());
+      }
+    }
+  }
+
+  Future<void> _restoreSavedPlayback() async {
+    if (_restoringSavedPlayback || _restoreAttemptedId == id) return;
+    final savedPosition = prefs.getInt(_savedPlaybackPositionKey) ?? 0;
+    if (savedPosition <= 0 ||
+        prefs.getString(_savedPlaybackIdKey) != id ||
+        prefs.getString(_savedPlaybackTopicKey) != widget.m['topic_id']) return;
+    _restoreAttemptedId = id;
+    _restoringSavedPlayback = true;
+    final p = _sharedChatAudioPlayer;
+    try {
+      final file = await localFile(id);
+      final hasLocal = await file.exists();
+      final url = widget.m['audio_url'] as String?;
+      if (!hasLocal && (url == null || url.isEmpty)) return;
+      await p.stop();
+      _sharedPlayingMessageId = id;
+      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
+      await p.seek(Duration(milliseconds: savedPosition));
+      await p.setPlaybackRate(speed);
+      if (mounted) {
+        setState(() {
+          pos = Duration(milliseconds: savedPosition);
+          playing = true;
+        });
+      }
+      debugPrint('Audiochat: audio restaurado desde ${savedPosition} ms');
+    } catch (e) {
+      _sharedPlayingMessageId = null;
+      debugPrint('Audiochat: no se pudo restaurar el audio: $e');
+    } finally {
+      _restoringSavedPlayback = false;
+    }
   }
 
   void _bindSharedPlayer() {
@@ -4705,7 +4838,10 @@ class _BubbleState extends State<Bubble> {
         }
       }),
       p.onPositionChanged.listen((value) {
-        if (mounted && _sharedPlayingMessageId == id) setState(() => pos = value);
+        if (_sharedPlayingMessageId == id) {
+          if (mounted) setState(() => pos = value);
+          unawaited(_saveSharedPlaybackPosition(position: value));
+        }
       }),
       p.onDurationChanged.listen((value) {
         if (mounted && _sharedPlayingMessageId == id && value > Duration.zero) {
@@ -4713,8 +4849,10 @@ class _BubbleState extends State<Bubble> {
         }
       }),
       p.onPlayerComplete.listen((_) {
-        if (mounted && _sharedPlayingMessageId == id) {
-          setState(() { pos = dur; playing = false; });
+        if (_sharedPlayingMessageId == id) {
+          if (mounted) setState(() { pos = dur; playing = false; });
+          _sharedPlayingMessageId = null;
+          unawaited(_clearSavedPlayback());
         }
       }),
     ]);
@@ -4747,12 +4885,21 @@ class _BubbleState extends State<Bubble> {
     player = p;
     if (playing && _sharedPlayingMessageId == id) {
       await p.pause();
+      await _saveSharedPlaybackPosition(force: true);
     } else if (_sharedPlayingMessageId == id && p.state == PlayerState.paused) {
       await p.resume();
+      await _saveSharedPlaybackPosition(force: true);
     } else {
       // Cambia la pista global sin destruir el reproductor al salir de la pantalla.
+      if (_sharedPlayingMessageId != null) {
+        await _saveSharedPlaybackPosition(force: true);
+      }
       await p.stop();
       _sharedPlayingMessageId = id;
+      _restoreAttemptedId = null;
+      await prefs.setString(_savedPlaybackIdKey, id);
+      await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
+      await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
       try {
         await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
