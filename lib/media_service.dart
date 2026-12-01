@@ -303,6 +303,14 @@ class MediaService {
       final mime = item['mime_type'] as String;
       final file = await localFile(id, mime);
     if (await file.exists() && await file.length() > 0) {
+      final localLength = await file.length();
+      final expectedLength = (item['size_bytes'] as num?)?.toInt() ?? 0;
+      if (expectedLength > 0 && localLength != expectedLength) {
+        throw FileSystemException(
+          'La copia local no coincide con el tamaño original; no se confirma la descarga.',
+          file.path,
+        );
+      }
       // Si el archivo ya estaba en el almacenamiento privado de Audiochat,
       // también lo publicamos en la galería al actualizar a esta versión.
       try {
@@ -336,7 +344,12 @@ class MediaService {
         throw HttpException('No se pudo descargar el archivo (HTTP ${response.statusCode})');
       }
       await response.pipe(part.openWrite());
-      if (await part.length() == 0) throw const HttpException('El archivo descargado está vacío');
+      final downloadedLength = await part.length();
+      if (downloadedLength == 0) throw const HttpException('El archivo descargado está vacío');
+      final expectedLength = (item['size_bytes'] as num?)?.toInt() ?? 0;
+      if (expectedLength > 0 && downloadedLength != expectedLength) {
+        throw HttpException('La descarga multimedia está incompleta; no se confirma ni se guarda.');
+      }
       if (await file.exists()) await file.delete();
       await part.rename(file.path);
       // Copia a MediaStore: aparecerá en Galería/Fotos fuera de Audiochat.
