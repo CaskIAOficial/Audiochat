@@ -28,11 +28,14 @@ create table if not exists public.retention_config (
   quota_bytes bigint not null default 1073741824,
   warning_threshold numeric not null default 0.90,
   cleanup_fraction numeric not null default 0.50,
-  minimum_keep_fraction numeric not null default 0.30,
+  minimum_keep_fraction numeric not null default 0.40,
   retention_days integer not null default 20,
   cron_token_hash text,
   updated_at timestamptz not null default now()
 );
+alter table public.messages add column if not exists remote_deleted_at timestamptz;
+alter table public.retention_config alter column minimum_keep_fraction set default 0.40;
+update public.retention_config set minimum_keep_fraction = 0.40 where id = true;
 alter table public.retention_config enable row level security;
 revoke all on public.retention_config from anon, authenticated;
 grant all on public.retention_config to service_role;
