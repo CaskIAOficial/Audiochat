@@ -150,7 +150,7 @@ async function scheduledCleanup() {
   if (Date.now() - new Date(config.warning_sent_at).getTime() < 3600000) {
     return { waiting_for_warning_window: true, used_bytes: used };
   }
-  const result = await cleanupOldest();
+  const result = await cleanupOldest(undefined, Number(config.minimum_keep_fraction));
   const after = await usedBytes();
   if (after < quota * Number(config.warning_threshold)) {
     await admin.from("media_config").update({
@@ -160,7 +160,7 @@ async function scheduledCleanup() {
   return { ...result, used_after_bytes: after };
 }
 
-async function cleanupOldest(requiredBytes?: number) {
+async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFraction?: number) {
   const before = await usedBytes();
   // En una subida prioritaria solo liberar el espacio que falta. La limpieza
   // programada conserva su objetivo de liberar aproximadamente el 50 %.
@@ -176,8 +176,11 @@ async function cleanupOldest(requiredBytes?: number) {
   const allItems = items ?? [];
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
+  // Nunca bajar del 40 % de la cuota remota acordado para Audiochat.
+  const minimumKeepFraction = Math.max(0.40, Math.min(0.95, configuredMinimumKeepFraction ?? 0.40));
+  const minimumKeepBytes = Number((await admin.from("media_config").select("quota_bytes").eq("id", true).single()).data?.quota_bytes ?? QUOTA) * minimumKeepFraction;
   for (const item of [...allItems].reverse()) {
-    if (protectedBytes >= before * 0.3) break;
+    if (protectedBytes >= minimumKeepBytes) break;
     protectedIds.add(item.id);
     protectedBytes += Number(item.size_bytes || 0);
   }
@@ -457,7 +460,10 @@ Deno.serve(async (req: Request) => {
       if (config.uploads_paused || used + bytes.length > Number(config.quota_bytes)) {
         // La subida actual tiene prioridad: retirar únicamente los elementos
         // más antiguos que ya estén descargados y confirmados por ambos móviles.
-        const result = await cleanupOldest(Math.max(0, used + bytes.length - Number(config.quota_bytes)));
+        const result = await cleanupOldest(
+          Math.max(0, used + bytes.length - Number(config.quota_bytes)),
+          Number(config.minimum_keep_fraction),
+        );
         used = await usedBytes();
         if (used + bytes.length > Number(config.quota_bytes)) {
           await admin.from("media_config").update({ uploads_paused: true, updated_at: new Date().toISOString() }).eq("id", true);
@@ -509,7 +515,7 @@ Deno.serve(async (req: Request) => {
       } else if (used >= Number(freshConfig.quota_bytes) * Number(freshConfig.cleanup_threshold) &&
           freshConfig.warning_sent_at &&
           Date.now() - new Date(freshConfig.warning_sent_at).getTime() >= 3600000) {
-        await cleanupOldest();
+        await cleanupOldest(undefined, Number(freshConfig.minimum_keep_fraction));
       }
       const { data: signed, error: signError } = await admin.storage.from(BUCKET).createSignedUrl(path, 900);
       if (signError) throw signError;
