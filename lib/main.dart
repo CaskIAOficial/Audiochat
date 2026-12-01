@@ -1372,6 +1372,7 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
         int.tryParse((j['tag_name'] as String).replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (latest <= _buildNumber) {
       _availableUpdateVersion.value = null;
+      await prefs.remove('available_update_version');
       if (!silent) snack(context, 'No hay actualizaciones disponibles. Tu versión instalada es la v$_buildNumber.');
       return;
     }
@@ -1383,6 +1384,7 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
     }
     // Solo avisar cuando la release ya incluye el APK descargable.
     _availableUpdateVersion.value = latest;
+    await prefs.setInt('available_update_version', latest);
     final url = apk.first['browser_download_url'] as String;
     final ok = await showDialog<bool>(
       context: context,
@@ -1461,6 +1463,13 @@ Future<bool> importBackup() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
+  final savedUpdateVersion = prefs.getInt('available_update_version');
+  if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
+    _availableUpdateVersion.value = savedUpdateVersion;
+  } else {
+    _availableUpdateVersion.value = null;
+    await prefs.remove('available_update_version');
+  }
   // Un proceso nuevo significa que la app se cerró por completo: no restaurar
   // el último tema ni reanudar automáticamente el audio de la sesión anterior.
   await _clearSavedPlayback();
