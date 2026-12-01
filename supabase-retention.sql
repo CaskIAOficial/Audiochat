@@ -44,6 +44,7 @@ set search_path = public, pg_temp
 as $
 declare
   existing_slot smallint;
+  existing_device_id text;
   free_slot smallint;
   member_count integer;
 begin
@@ -54,14 +55,17 @@ begin
   end if;
 
   perform pg_advisory_xact_lock(hashtext(p_room));
-  select slot into existing_slot from public.room_members
+  select slot, device_id into existing_slot, existing_device_id from public.room_members
     where room = p_room and user_id = p_user_id for update;
   if existing_slot is not null then
     update public.room_members
       set device_id = p_device_id, participant_name = left(trim(p_participant_name), 80),
           updated_at = now()
       where room = p_room and user_id = p_user_id;
-    return jsonb_build_object('ok', true, 'slot', existing_slot, 'existing', true);
+    return jsonb_build_object(
+      'ok', true, 'slot', existing_slot, 'existing', true,
+      'previous_device_id', existing_device_id
+    );
   end if;
 
   if not p_allow_new then
