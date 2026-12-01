@@ -60,43 +60,44 @@ Deno.serve(async (req) => {
       return Response.json({ unregistered: true }, { headers: corsHeaders });
     }
 
-    // Primero se reconoce uno de los dos móviles ya existentes. Tras cambiar de
-    // teléfono, el usuario autenticado puede recuperar exclusivamente su propio hueco.
-    const { data: byDevice, error: deviceError } = await admin.from("push_tokens")
-      .select("device_id,user_id").eq("room", room).eq("device_id", device_id).maybeSingle();
-    if (deviceError) throw deviceError;
-
-    let slotDeviceId: string | null = null;
-    if (byDevice) {
-      if (byDevice.user_id && byDevice.user_id !== userId) {
-        return Response.json({ error: "Este móvil pertenece a la otra cuenta." }, { status: 403, headers: corsHeaders });
-      }
-      slotDeviceId = byDevice.device_id;
-    } else {
-      const { data: byUser, error: userSlotError } = await admin.from("push_tokens")
-        .select("device_id").eq("room", room).eq("user_id", userId).maybeSingle();
-      if (userSlotError) throw userSlotError;
-      if (!byUser) {
-        return Response.json({ error: "Esta cuenta no ocupa uno de los dos puestos autorizados." }, { status: 403, headers: corsHeaders });
-      }
-      slotDeviceId = byUser.device_id;
+    const displayName = participant_name.trim() || authData.user.user_metadata?.display_name || authData.user.email || "Participante";
+    const { data: claim, error: claimError } = await admin.rpc("audiochat_claim_room_member", {
+      p_room: room,
+      p_user_id: userId,
+      p_device_id: device_id,
+      p_participant_name: displayName,
+      p_allow_new: false,
+    });
+    if (claimError) throw claimError;
+    if (claim?.ok !== true) {
+      return Response.json({ error: "Esta cuenta no está vinculada a uno de los dos puestos de la sala." }, { status: 403, headers: corsHeaders });
     }
 
-    const update: Record<string, unknown> = {
+    if (action === "claim") {
+      return Response.json({ claimed: true }, { headers: corsHeaders });
+    }
+
+    // El puesto permanente vive en room_members. push_tokens es solo una
+    // tabla temporal de notificaciones y puede borrarse si FCM invalida un token.
+    const { error: oldTokensError } = await admin.from("push_tokens")
+      .delete().eq("room", room).eq("user_id", userId).neq("device_id", device_id);
+    if (oldTokensError) throw oldTokensError;
+    const { error: staleDeviceError } = await admin.from("push_tokens")
+      .delete().eq("room", room).eq("device_id", device_id).neq("user_id", userId);
+    if (staleDeviceError) throw staleDeviceError;
+
+    const { error: upsertError } = await admin.from("push_tokens").upsert({
+      room,
       device_id,
       user_id: userId,
-      participant_name: participant_name.trim() || authData.user.user_metadata?.display_name || null,
+      participant_name: displayName,
+      token,
+      platform,
       updated_at: new Date().toISOString(),
-    };
-    if (action === "register") {
-      update.token = token;
-      update.platform = platform;
-    }
-    const { error: updateError } = await admin.from("push_tokens")
-      .update(update).eq("room", room).eq("device_id", slotDeviceId);
-    if (updateError) throw updateError;
+    }, { onConflict: "device_id" });
+    if (upsertError) throw upsertError;
 
-    return Response.json({ registered: action === "register", claimed: true }, { headers: corsHeaders });
+    return Response.json({ registered: true, claimed: true }, { headers: corsHeaders });
   } catch (error) {
     console.error("register-device:", error);
     return Response.json({ error: "Could not register this device" }, { status: 500, headers: corsHeaders });
