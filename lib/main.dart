@@ -1738,6 +1738,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? remindTimer;
   List<String> _localTopicOrder = [];
   Timer? _automaticUpdateTimer;
+  bool _autoResumeNavigationAttempted = false;
 
   @override
   void initState() {
@@ -1793,14 +1794,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // Abre el tema exacto al que pertenecía la notificación pulsada.
   void _openPendingNotificationTopic() {
-    final targetId = _pendingNotificationTopicId;
-    if (!mounted || !topicsLoaded || targetId == null || targetId.isEmpty) return;
+    final notificationTarget = _pendingNotificationTopicId;
+    final isPlaybackResume = notificationTarget == null || notificationTarget.isEmpty;
+    if (!mounted || !topicsLoaded || (isPlaybackResume && _autoResumeNavigationAttempted)) return;
+    final targetId = isPlaybackResume
+        ? prefs.getString(_savedPlaybackTopicKey)
+        : notificationTarget;
+    if (targetId == null || targetId.isEmpty) return;
     final matches = topics.where((t) => '${t['id']}' == targetId);
     if (matches.isEmpty) {
       // El tema puede llegar en una actualización posterior; conserva el destino.
       return;
     }
-    _pendingNotificationTopicId = null;
+    if (isPlaybackResume) {
+      _autoResumeNavigationAttempted = true;
+    } else {
+      _pendingNotificationTopicId = null;
+      _autoResumeNavigationAttempted = true;
+    }
     final topic = Map<String, dynamic>.from(matches.first);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
