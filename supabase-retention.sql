@@ -22,7 +22,11 @@ create table if not exists public.room_members (
 );
 alter table public.room_members enable row level security;
 revoke all on public.room_members from anon, authenticated;
+grant select on public.room_members to authenticated;
 grant all on public.room_members to service_role;
+drop policy if exists "cada participante ve su propia cuenta" on public.room_members;
+create policy "cada participante ve su propia cuenta" on public.room_members
+  for select to authenticated using (user_id = auth.uid());
 
 -- Reserva atómica de uno de los dos puestos. Solo el alta inicial exige uno
 -- de los dos dispositivos que ya existían en la sala; un usuario ya vinculado
