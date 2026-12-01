@@ -77,6 +77,39 @@ jobs:
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
+      # Firma explícitamente el APK con la clave fija y valida el certificado antes de publicarlo.
+      - name: Firmar y verificar APK compatible con v80
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          test -s "$APK"
+          test -s "$HOME/.android/debug.keystore"
+          "$APKSIGNER" sign \
+            --ks "$HOME/.android/debug.keystore" \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "${APK%.apk}-signed.apk" "$APK"
+          mv "${APK%.apk}-signed.apk" "$APK"
+          VERIFY_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK" 2>&1)"
+          echo "$VERIFY_OUTPUT"
+          SIGNATURE="$(printf '%s\n' "$VERIFY_OUTPUT" | sed -nE 's/.*(Signer #1|V3\.0 Signer): certificate SHA-256 digest: ([0-9A-Fa-f:]+).*/\2/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED="a10e4506b1295d288bf13a57aa9e271ea9c43e7e3d610a8398ed3520ee5790c3"
+          echo "Firma APK: ${SIGNATURE:-NO DETECTADA}"
+          if [ -z "$SIGNATURE" ]; then
+            echo "::error::No se pudo leer el certificado del APK firmado."
+            exit 1
+          fi
+          if [ "$SIGNATURE" != "$EXPECTED" ]; then
+            echo "::error::El certificado no coincide con Audiochat v80; se cancela la publicación."
+            exit 1
+          fi
+
       - name: Guardar APK como artefacto
         uses: actions/upload-artifact@v4
         with:
