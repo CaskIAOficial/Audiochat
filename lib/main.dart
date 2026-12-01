@@ -35,6 +35,7 @@ final mediaService = MediaService.instance;
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
+int _lastPlaybackNotificationUpdateMs = 0;
 const int _playerNotificationId = 990021;
 String? _sharedPlayingMessageId;
 String? _sharedPlayingTopicId;
@@ -669,8 +670,11 @@ Future<void> _updatePlaybackNotification() async {
     return;
   }
   final playing = _sharedChatAudioPlayer.state == PlayerState.playing;
+  final position = await _sharedChatAudioPlayer.getCurrentPosition() ?? Duration.zero;
+  final duration = await _sharedChatAudioPlayer.getDuration() ?? Duration.zero;
+  final counter = '${fmt(position.inSeconds)} / ${fmt(duration.inSeconds)}';
   await notifier.show(_playerNotificationId, 'Audiochat · Reproductor',
-    playing ? 'Reproduciendo audio' : 'Audio pausado',
+    playing ? 'Reproduciendo · $counter' : 'En pausa · $counter',
     NotificationDetails(android: AndroidNotificationDetails(
       'audiochat_player', 'Reproductor de audio',
       channelDescription: 'Controles del audio en reproducción',
@@ -1454,6 +1458,12 @@ Future<void> main() async {
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
     _sharedPlayerTick.value++;
+    // Refresca el contador de la notificación como máximo una vez por segundo.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastPlaybackNotificationUpdateMs >= 1000) {
+      _lastPlaybackNotificationUpdateMs = now;
+      unawaited(_updatePlaybackNotification());
+    }
   });
   _sharedChatAudioPlayer.onPlayerStateChanged.listen((_) {
     unawaited(_updatePlaybackNotification());
@@ -1840,18 +1850,25 @@ class _MiniPlayerBar extends StatelessWidget {
             initialData: Duration.zero,
             builder: (context, snap) {
               final position = snap.data ?? Duration.zero;
-              return Row(children: [
+              return StreamBuilder<Duration>(
+                stream: player.onDurationChanged,
+                initialData: Duration.zero,
+                builder: (context, durationSnap) {
+                  final duration = durationSnap.data ?? Duration.zero;
+                  return Row(children: [
                 const Icon(Icons.graphic_eq, color: kAccent),
                 const SizedBox(width: 8),
                 Expanded(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('🎤 $topicName', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  Text(fmt(position.inSeconds), style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                  Text('${fmt(position.inSeconds)} / ${fmt(duration.inSeconds)}', style: const TextStyle(fontSize: 11, color: Colors.white60)),
                 ])),
                 IconButton(tooltip: 'Retroceder 10 segundos', visualDensity: VisualDensity.compact, onPressed: () async { final p = await player.getCurrentPosition() ?? Duration.zero; final v = p - const Duration(seconds: 10); await player.seek(v < Duration.zero ? Duration.zero : v); }, icon: const Icon(Icons.replay_10)),
                 IconButton(tooltip: player.state == PlayerState.playing ? 'Pausar' : 'Reproducir', visualDensity: VisualDensity.compact, onPressed: () async { if (player.state == PlayerState.playing) { await player.pause(); } else { await player.resume(); } await _updatePlaybackNotification(); }, icon: Icon(player.state == PlayerState.playing ? Icons.pause_circle_filled : Icons.play_circle_fill, color: kAccent, size: 30)),
                 IconButton(tooltip: 'Avanzar 10 segundos', visualDensity: VisualDensity.compact, onPressed: () async { final p = await player.getCurrentPosition() ?? Duration.zero; await player.seek(p + const Duration(seconds: 10)); }, icon: const Icon(Icons.forward_10)),
                 IconButton(tooltip: 'Cerrar reproductor', visualDensity: VisualDensity.compact, onPressed: () async { await player.stop(); _sharedPlayingMessageId = null; _sharedPlayingTopicId = null; await _clearSavedPlayback(); await _updatePlaybackNotification(); }, icon: const Icon(Icons.close)),
               ]);
+                },
+              );
             },
           ),
         )),
