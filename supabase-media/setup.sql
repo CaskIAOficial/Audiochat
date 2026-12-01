@@ -68,9 +68,12 @@ create table if not exists public.media_config (
   warning_sent_at timestamptz,
   last_cleanup_at timestamptz,
   updated_at timestamptz not null default now(),
-  cron_token_hash text
+  cron_token_hash text,
+  minimum_keep_fraction numeric not null default 0.40
 );
 alter table public.media_config add column if not exists cron_token_hash text;
+alter table public.media_config add column if not exists minimum_keep_fraction numeric not null default 0.40;
+alter table public.media_devices add column if not exists participant_name text;
 insert into public.media_config (id) values (true) on conflict (id) do nothing;
 
 create table if not exists public.media_events (
