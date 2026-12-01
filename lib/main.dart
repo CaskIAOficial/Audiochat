@@ -33,6 +33,8 @@ const _releasesApi =
 final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
+// Sala privada existente de los dos participantes; no se crea una sala nueva.
+const _fixedRoomCode = 'pinga';
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
 // Motor Whisper local: Tiny va incluido en el APK y se copia al almacenamiento privado al iniciar.
@@ -1848,7 +1850,7 @@ class App extends StatefulWidget {
 }
 
 class _AppState extends State<App> with WidgetsBindingObserver {
-  bool get logged => room.isNotEmpty && myName.isNotEmpty;
+  bool get logged => room.isNotEmpty && myName.isNotEmpty && sb.auth.currentSession != null;
   void refresh() => setState(() {});
 
   @override
@@ -1999,22 +2001,72 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupScreenState extends State<SetupScreen> {
-  final codeC = TextEditingController(text: room);
+  final emailC = TextEditingController();
+  final passwordC = TextEditingController();
   final nameC = TextEditingController(text: myName);
+  bool creating = true;
+  bool busy = false;
   bool importing = false;
+  bool obscurePassword = true;
 
   Future<void> _enter() async {
-    final code = codeC.text.trim().toLowerCase();
+    final email = emailC.text.trim().toLowerCase();
+    final password = passwordC.text;
     final name = nameC.text.trim();
-    if (code.length < 4 || name.isEmpty) {
-      snack(context, 'Pon un nombre y un código de al menos 4 caracteres');
+    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+      snack(context, 'Introduce un correo electrónico válido');
       return;
     }
-    await prefs.setString('room', code);
-    await prefs.setString('name', name);
-    await loadMessageCache(code);
-    unawaited(registerCurrentDeviceForPush());
-    widget.onDone();
+    if (password.length < 8) {
+      snack(context, 'La contraseña debe tener al menos 8 caracteres');
+      return;
+    }
+    if (creating && name.isEmpty) {
+      snack(context, 'Elige el nombre que aparecerá en el chat');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      if (creating) {
+        final created = await sb.functions.invoke('create-account', body: {
+          'room': _fixedRoomCode,
+          'device_id': deviceId,
+          'email': email,
+          'password': password,
+          'participant_name': name,
+        });
+        if (created.status < 200 || created.status >= 300) {
+          throw Exception('No se pudo crear la cuenta. Este móvil debe ser uno de los dos ya vinculados.');
+        }
+      }
+      final auth = await sb.auth.signInWithPassword(email: email, password: password);
+      if (auth.user == null || auth.session == null) {
+        throw Exception('No se pudo iniciar sesión. Comprueba el correo y la contraseña.');
+      }
+      final displayName = name.isNotEmpty
+          ? name
+          : (auth.user!.userMetadata?['display_name']?.toString() ?? email.split('@').first);
+      final claim = await sb.functions.invoke('register-device', body: {
+        'room': _fixedRoomCode,
+        'device_id': deviceId,
+        'participant_name': displayName,
+        'action': 'claim',
+      });
+      if (claim.status < 200 || claim.status >= 300) {
+        await sb.auth.signOut();
+        throw Exception('Esta cuenta no corresponde a uno de los dos participantes autorizados.');
+      }
+      await sb.auth.updateUser(UserAttributes(data: {'display_name': displayName}));
+      await prefs.setString('room', _fixedRoomCode);
+      await prefs.setString('name', displayName);
+      await loadMessageCache(_fixedRoomCode);
+      unawaited(registerCurrentDeviceForPush());
+      widget.onDone();
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo acceder a Audiochat: ' + e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> _import() async {
@@ -2029,57 +2081,109 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   @override
+  void dispose() {
+    emailC.dispose();
+    passwordC.dispose();
+    nameC.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.graphic_eq, size: 72),
-              const SizedBox(height: 12),
-              Text('Audios por temas',
-                  style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 28),
-              TextField(
-                controller: nameC,
-                decoration: const InputDecoration(
-                    labelText: 'Tu nombre', border: OutlineInputBorder()),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.graphic_eq, size: 72),
+                  const SizedBox(height: 12),
+                  Text('Audiochat privado',
+                      style: Theme.of(context).textTheme.headlineSmall),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Solo pueden acceder las dos cuentas vinculadas a esta sala.',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 24),
+                  if (creating) ...[
+                    TextField(
+                      controller: nameC,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Tu nombre visible',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  TextField(
+                    controller: emailC,
+                    keyboardType: TextInputType.emailAddress,
+                    autofillHints: const [AutofillHints.email],
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Correo electrónico',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: passwordC,
+                    obscureText: obscurePassword,
+                    autofillHints: [creating ? AutofillHints.newPassword : AutofillHints.password],
+                    decoration: InputDecoration(
+                      labelText: 'Contraseña',
+                      helperText: 'Mínimo 8 caracteres',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        onPressed: () => setState(() => obscurePassword = !obscurePassword),
+                        icon: Icon(obscurePassword ? Icons.visibility : Icons.visibility_off),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: busy ? null : _enter,
+                      child: busy
+                          ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                          : Text(creating ? 'Crear mi cuenta' : 'Iniciar sesión'),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: busy ? null : () => setState(() => creating = !creating),
+                    child: Text(creating
+                        ? 'Ya tengo una cuenta · Iniciar sesión'
+                        : 'Todavía no tengo cuenta · Crear cuenta'),
+                  ),
+                  const SizedBox(height: 8),
+                  if (importing)
+                    const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: CircularProgressIndicator(),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: _import,
+                      icon: const Icon(Icons.upload_file),
+                      label: const Text('Importar copia de seguridad'),
+                    ),
+                ],
               ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: codeC,
-                decoration: const InputDecoration(
-                  labelText: 'Código secreto (el mismo que tu amigo)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(onPressed: _enter, child: const Text('Entrar')),
-              ),
-              const SizedBox(height: 12),
-              if (importing)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: CircularProgressIndicator(),
-                )
-              else
-                TextButton.icon(
-                  onPressed: _import,
-                  icon: const Icon(Icons.upload_file),
-                  label: const Text('Importar copia de seguridad'),
-                ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 }
-
 
 class _MiniPlayerBar extends StatelessWidget {
   final List<Map<String, dynamic>> topics;
