@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
     }
 
     const authorization = req.headers.get("Authorization") ?? "";
-    const accessToken = authorization.replace(/^Bearer\\s+/i, "");
+    const accessToken = authorization.replace(/^Bearer\s+/i, "");
     const legacyCall = !accessToken || accessToken === suppliedApiKey ||
       accessToken === legacyAnonKey || accessToken.startsWith("sb_publishable_");
 
