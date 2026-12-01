@@ -65,7 +65,10 @@ async function deleteRemotePayload(message: any) {
     const { error } = await admin.storage.from("audios").remove([path]);
     if (error) throw error;
     const { error: updateError } = await admin.from("messages")
-      .update({ audio_url: null }).eq("id", message.id);
+      .update({
+        audio_url: null,
+        remote_deleted_at: new Date().toISOString(),
+      }).eq("id", message.id);
     if (updateError) throw updateError;
     return { type: "audio", id: message.id };
   }
