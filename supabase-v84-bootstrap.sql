@@ -154,7 +154,7 @@ create or replace function public.audiochat_is_member(target_room text)
 returns boolean
 language sql
 stable
-security definer
+security invoker
 set search_path = public, pg_temp
 as $$
   select exists (
@@ -171,7 +171,7 @@ create or replace function public.audiochat_is_member_device(
 ) returns boolean
 language sql
 stable
-security definer
+security invoker
 set search_path = public, pg_temp
 as $$
   select exists (
