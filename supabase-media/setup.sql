@@ -74,6 +74,9 @@ create table if not exists public.media_config (
 alter table public.media_config add column if not exists cron_token_hash text;
 alter table public.media_config add column if not exists minimum_keep_fraction numeric not null default 0.40;
 alter table public.media_devices add column if not exists participant_name text;
+create unique index if not exists media_devices_room_participant_uidx
+  on public.media_devices (room_hash, lower(participant_name))
+  where participant_name is not null and length(trim(participant_name)) > 0;
 insert into public.media_config (id) values (true) on conflict (id) do nothing;
 
 create table if not exists public.media_events (
