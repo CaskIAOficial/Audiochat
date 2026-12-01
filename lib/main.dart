@@ -2624,9 +2624,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _maybeCleanup() async {
-    // La retención ya no la ejecuta cada móvil por separado: el proceso
-    // programado del servidor comprueba los ACK de ambos dispositivos y
-    // protege el 40 % más reciente antes de retirar datos remotos.
+    // La retención la ejecuta el servidor, que comprueba las descargas de
+    // ambos móviles y protege el 40 % más reciente antes de borrar copias.
     return;
   }
 
