@@ -87,6 +87,11 @@ async function registerDevice(roomHash: string, deviceId: string, participantNam
       throw new Error("Esta sala ya tiene vinculadas las dos cuentas permitidas.");
     }
   } else if (previousId !== deviceId) {
+    // Conserva la autoría histórica antes de sustituir el identificador del móvil.
+    const { error: authorError } = await admin.from("media_items")
+      .update({ sender_user_id: authUserId })
+      .eq("room_hash", roomHash).eq("sender_device_id", previousId).is("sender_user_id", null);
+    if (authorError) throw authorError;
     // Un móvil nuevo recupera solo el puesto de su propia cuenta; las marcas de
     // descarga del móvil antiguo no sirven como prueba en el nuevo dispositivo.
     await admin.from("media_download_acks").delete()
@@ -357,7 +362,7 @@ Deno.serve(async (req: Request) => {
         return json({ error: "Archivo no válido" }, 400);
       }
       const { data: item, error } = await admin.from("media_items")
-        .select("id,topic_id,sender_device_id,sender_name,kind,file_name,mime_type")
+        .select("id,topic_id,sender_device_id,sender_user_id,sender_name,kind,file_name,mime_type")
         .eq("room_hash", roomHash).eq("id", mediaId).maybeSingle();
       if (error) throw error;
       return json({ item: item ?? null });
@@ -475,7 +480,7 @@ Deno.serve(async (req: Request) => {
       if (uploadError) throw uploadError;
       const { error: insertError } = await admin.from("media_items").insert({
         id: mediaId, room_hash: roomHash, topic_id: topicId,
-        sender_device_id: deviceId, sender_name: sender, kind,
+        sender_device_id: deviceId, sender_user_id: authUser.id, sender_name: sender, kind,
         object_path: path, mime_type: mime, file_name: fileName, size_bytes: bytes.length,
         duration_ms: duration > 0 ? Math.min(Math.round(duration), 3600000) : null,
       });
