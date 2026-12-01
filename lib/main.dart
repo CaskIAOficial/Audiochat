@@ -39,18 +39,27 @@ final mediaService = MediaService.instance;
 final WhisperController _whisperController = WhisperController();
 Future<void>? _whisperTinyPreparation;
 
-Future<void> _ensureWhisperTinyModel() => _whisperTinyPreparation ??= () async {
-  final model = WhisperModel.tiny;
-  final modelPath = await _whisperController.getPath(model);
-  final modelFile = File(modelPath);
-  final asset = await rootBundle.load('assets/whisper/ggml-tiny.bin');
-  if (await modelFile.exists() && await modelFile.length() == asset.lengthInBytes) return;
-  await modelFile.parent.create(recursive: true);
-  await modelFile.writeAsBytes(
-    asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes),
-    flush: true,
-  );
-}();
+Future<void> _ensureWhisperTinyModel() {
+  final pending = _whisperTinyPreparation;
+  if (pending != null) return pending;
+  final preparation = () async {
+    final model = WhisperModel.tiny;
+    final modelPath = await _whisperController.getPath(model);
+    final modelFile = File(modelPath);
+    final asset = await rootBundle.load('assets/whisper/ggml-tiny.bin');
+    if (await modelFile.exists() && await modelFile.length() == asset.lengthInBytes) return;
+    await modelFile.parent.create(recursive: true);
+    await modelFile.writeAsBytes(
+      asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes),
+      flush: true,
+    );
+  }();
+  _whisperTinyPreparation = preparation;
+  return preparation.catchError((Object error) {
+    _whisperTinyPreparation = null;
+    throw error;
+  });
+}
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
@@ -2919,7 +2928,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'Corregir el botón Pausar/Reproducir de la notificación de Android y dejar únicamente ese control; eliminar avanzar y retroceder 10 segundos.',
         'Al cerrar completamente Audiochat y abrirlo de nuevo, entrar en la pantalla principal sin restaurar el chat ni reanudar el audio de la sesión anterior. Mantener el reproductor al pasar a segundo plano.',
         'Mostrar una exclamación roja parpadeante junto al engranaje de Ajustes y junto a Buscar actualización mientras haya una nueva versión con APK disponible; retirar los avisos cuando la versión instalada esté al día.',
-        'Añadir transcripción de notas de voz con Whisper Tiny ejecutado localmente en cada móvil; descargar el modelo bajo demanda, mostrar el texto debajo del audio y permitir desplegarlo u ocultarlo. Guardar la transcripción localmente para no repetir el reconocimiento.',
+        'Añadir transcripción de notas de voz con Whisper Tiny multilingüe incluido dentro del APK; extraerlo automáticamente al iniciar, sin descarga de modelo ni Internet. Mostrar el texto debajo del audio, permitir desplegarlo u ocultarlo y guardar la transcripción localmente para no repetir el reconocimiento.',
         'Guardar automáticamente las fotos y vídeos recibidos también en la galería del móvil, en los álbumes Pictures/Audiochat y Movies/Audiochat, además de conservar la copia privada que usa la aplicación. Al actualizar, publicar también los archivos que ya estaban descargados localmente.'
       ]),
       ('v80 · En preparación', [
