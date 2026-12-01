@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
       accessToken === legacyAnonKey || accessToken.startsWith("sb_publishable_");
     if (legacyCall) {
       // Compatibilidad temporal con v83 mientras el segundo móvil actualiza.
-      const { data: legacyDevice, error: legacyError } = await supabase.from("push_tokens")
+      const { data: legacyDevice, error: legacyError } = await supabase.from("room_device_slots")
         .select("device_id").eq("room", room).eq("device_id", deviceId).maybeSingle();
       if (legacyError) throw legacyError;
       if (!legacyDevice) {
