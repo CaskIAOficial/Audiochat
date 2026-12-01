@@ -408,7 +408,7 @@ Deno.serve(async (req: Request) => {
       const topicId = req.headers.get("x-audiochat-topic-id") ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "Tema no válido" }, 400);
       const { data, error } = await admin.from("media_items")
-        .select("id,topic_id,sender_device_id,sender_name,kind,mime_type,file_name,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
+        .select("id,topic_id,sender_device_id,sender_user_id,sender_name,kind,mime_type,file_name,size_bytes,duration_ms,created_at,remote_deleted_at,object_path")
         .eq("room_hash", roomHash).eq("topic_id", topicId)
         .order("created_at", { ascending: true });
       if (error) throw error;
