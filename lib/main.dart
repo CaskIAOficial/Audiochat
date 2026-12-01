@@ -2397,6 +2397,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool restoringCloud = false;
   int restoreTotal = 0;
   int restoreDone = 0;
+  int restoreFailed = 0;
   final _promptedReq = <String>{}; // peticiones ya mostradas en esta sesión
   final _fulfilling = <String>{};
   bool _reqBusy = false;
@@ -2738,16 +2739,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           m['_local_cache_only'] != true &&
           (m['kind'] == 'text' || m['kind'] == 'audio')).toList();
       final textDone = selected.where((m) => m['kind'] == 'text').length;
-      final audioRows = selected.where((m) => m['kind'] == 'audio').toList();
+      final audioRows = selected.where((m) =>
+          m['kind'] == 'audio' &&
+          (localIds.contains(m['id']) || m['audio_url'] != null)).toList();
       final alreadyLocal = audioRows.where((m) => localIds.contains(m['id'])).length;
+      final restorableTexts = selected.where((m) =>
+          m['kind'] == 'text' && m['body'] != null).length;
       _initialRestoreAudioPending
         ..clear()
         ..addAll(audioRows
             .where((m) => !localIds.contains(m['id']))
             .map((m) => m['id'].toString()));
       _messageRestoreProgress.value = {
-        'done': textDone + alreadyLocal,
-        'total': selected.length,
+        'done': restorableTexts + alreadyLocal,
+        'total': restorableTexts + audioRows.length,
         'failed': 0,
       };
     }
@@ -2833,7 +2838,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() => messages = data);
     for (final m in data) {
       if (m['kind'] == 'audio' && m['audio_url'] != null) {
-        enqueueDownload(m); // solo descarga el conjunto restaurado (20 % por tipo)
+        enqueueDownload(m); // en una instalación nueva, solo el 40 % más reciente por volumen
       }
     }
     _maybeCleanup();
@@ -2842,7 +2847,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _syncAllMedia() async {
     if (_mediaSyncRunning || room.isEmpty || topics.isEmpty) return;
-    final isInitialRestore = !_initialMediaRestoreStarted;
+    final isInitialRestore = !_initialMediaRestoreStarted || _restoreMediaCapped;
     _initialMediaRestoreStarted = true;
     _mediaSyncRunning = true;
     if (isInitialRestore && mounted) {
@@ -2850,6 +2855,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         restoringCloud = true;
         restoreDone = 0;
         restoreTotal = 0;
+        restoreFailed = 0;
       });
     }
     try {
@@ -2876,11 +2882,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           debugPrint('Audiochat multimedia: inventario pendiente: $e');
         }
       }
+      final availableItems = allItems.where((item) =>
+          item['remote_deleted_at'] == null).toList();
       final restoreItems = _restoreMediaCapped
-          ? _latestTwentyPercentPerKind(allItems)
+          ? _latestTwentyPercentPerKind(availableItems)
           : (_mediaRestoreCutoff == null
-              ? allItems
-              : allItems.where((item) {
+              ? availableItems
+              : availableItems.where((item) {
                   final created = DateTime.tryParse('${item['created_at']}');
                   return created != null && !created.isBefore(_mediaRestoreCutoff!);
                 }).toList());
@@ -2888,16 +2896,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         setState(() => restoreTotal = restoreItems.length);
       }
       var allRestoreDownloadsSucceeded = true;
+      var failedRestoreDownloads = 0;
       for (final item in restoreItems) {
         try {
           await mediaService.downloadAndAcknowledge(
             item: item, room: room, deviceId: deviceId,
           );
+          final local = await mediaService.localFile(
+            '${item['id']}', '${item['mime_type']}',
+          );
+          if (!await local.exists() || await local.length() <= 0) {
+            allRestoreDownloadsSucceeded = false;
+            failedRestoreDownloads++;
+          }
         } catch (e) {
           allRestoreDownloadsSucceeded = false;
+          failedRestoreDownloads++;
           debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
         } finally {
-          if (isInitialRestore && mounted) setState(() => restoreDone++);
+          if (isInitialRestore && mounted) {
+            setState(() {
+              restoreDone++;
+              restoreFailed = failedRestoreDownloads;
+            });
+          }
         }
       }
       for (final event in allEvents) {
@@ -3145,7 +3167,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               );
             },
           ),
-          if (restoringCloud)
+          if (restoringCloud || restoreFailed > 0)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
               child: Column(
@@ -3160,7 +3182,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   Text(
                     restoreTotal == 0
                         ? 'Reconstruyendo el historial multimedia desde la nube…'
-                        : 'Restaurando fotos, vídeos y documentos: $restoreDone de $restoreTotal',
+                        : (restoreFailed > 0
+                            ? 'Restaurando fotos, vídeos y documentos: $restoreDone de $restoreTotal · $restoreFailed pendientes'
+                            : 'Restaurando fotos, vídeos y documentos: $restoreDone de $restoreTotal'),
                     style: const TextStyle(fontSize: 11, color: Colors.white70),
                   ),
                 ],
