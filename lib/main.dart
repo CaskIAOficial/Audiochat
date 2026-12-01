@@ -1750,7 +1750,7 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
                 valueListenable: stage,
                 builder: (context, label, _) {
                   final known = expected > 0;
-                  final percent = known ? (bytes / expected).clamp(0.0, 1.0) : null;
+                  final percent = known ? (bytes / expected).clamp(0.0, 1.0).toDouble() : null;
                   final mb = (bytes / (1024 * 1024)).toStringAsFixed(1);
                   final totalMb = known
                       ? ' de ${(expected / (1024 * 1024)).toStringAsFixed(1)} MB'
