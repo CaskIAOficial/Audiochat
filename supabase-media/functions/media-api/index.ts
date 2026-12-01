@@ -87,17 +87,20 @@ async function registerDevice(roomHash: string, deviceId: string, participantNam
       throw new Error("Esta sala ya tiene vinculadas las dos cuentas permitidas.");
     }
   } else if (previousId !== deviceId) {
-    // Conserva la autoría histórica antes de sustituir el identificador del móvil.
-    const { error: authorError } = await admin.from("media_items")
-      .update({ sender_user_id: authUserId })
-      .eq("room_hash", roomHash).eq("sender_device_id", previousId).is("sender_user_id", null);
-    if (authorError) throw authorError;
     // Un móvil nuevo recupera solo el puesto de su propia cuenta; las marcas de
     // descarga del móvil antiguo no sirven como prueba en el nuevo dispositivo.
     await admin.from("media_download_acks").delete()
       .eq("room_hash", roomHash).eq("device_id", previousId);
     await admin.from("media_devices").delete()
       .eq("room_hash", roomHash).eq("device_id", previousId);
+  }
+
+  // Vincula también los archivos antiguos aunque el móvil siga siendo el mismo.
+  if (previousId) {
+    const { error: authorError } = await admin.from("media_items")
+      .update({ sender_user_id: authUserId })
+      .eq("room_hash", roomHash).eq("sender_device_id", previousId).is("sender_user_id", null);
+    if (authorError) throw authorError;
   }
 
   const { error } = await admin.from("media_devices").upsert({
