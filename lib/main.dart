@@ -806,6 +806,7 @@ Future<void> loadLocalIds() async {
 /// reinstalar se reconstruye todo lo que aún siga en la nube.
 final Map<String, Map<String, dynamic>> _cachedRoomMessages = {};
 String? _cachedRoomCode;
+bool _freshInstallForRestore = false;
 bool _restoreMessagesCapped = false;
 bool _restoreMediaCapped = false;
 DateTime? _messageRestoreCutoff;
@@ -838,8 +839,8 @@ Future<File> _messageCacheFile(String roomCode) async {
 Future<void> loadMessageCache(String roomCode) async {
   _cachedRoomCode = roomCode;
   _cachedRoomMessages.clear();
-  _restoreMessagesCapped = prefs.getBool('cloud_messages_restore_done_$roomCode') != true;
-  _restoreMediaCapped = prefs.getBool('cloud_media_restore_done_$roomCode') != true;
+  _restoreMessagesCapped = _freshInstallForRestore && prefs.getBool('cloud_messages_restore_done_$roomCode') != true;
+  _restoreMediaCapped = _freshInstallForRestore && prefs.getBool('cloud_media_restore_done_$roomCode') != true;
   final messageCutoff = prefs.getString('cloud_messages_restore_cutoff_$roomCode');
   final mediaCutoff = prefs.getString('cloud_media_restore_cutoff_$roomCode');
   _messageRestoreCutoff = messageCutoff == null ? null : DateTime.tryParse(messageCutoff);
@@ -1651,6 +1652,7 @@ Future<void> main() async {
   // Whisper Tiny se prepara bajo demanda al pulsar «Transcribir».
   // No se carga el modelo de 75 MB durante el arranque de la aplicación.
   prefs = await SharedPreferences.getInstance();
+  _freshInstallForRestore = !prefs.containsKey('device');
   // ANDROID_ID permanece estable tras desinstalar y reinstalar la app. En
   // instalaciones ya existentes se conserva el identificador actual.
   if (!prefs.containsKey('device')) {
