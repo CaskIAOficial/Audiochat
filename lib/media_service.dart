@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
 
 /// Cliente independiente para multimedia. No usa ni modifica la conexión
 /// Supabase principal de Audiochat (Famiter).
@@ -19,6 +20,8 @@ class MediaService {
   final Set<String> _acknowledged = {};
   bool _uploading = false;
   static const _queueKey = 'audiochat_media_upload_queue_v1';
+  static const _gallerySavedKey = 'audiochat_gallery_saved_media_v1';
+  static const MethodChannel _galleryChannel = MethodChannel('audiochat/media_gallery');
 
   Future<List<Map<String, dynamic>>> _readUploadQueue() async {
     final p = await SharedPreferences.getInstance();
@@ -259,6 +262,27 @@ class MediaService {
     return sent;
   }
 
+  Future<void> _ensureGalleryCopy({
+    required String id,
+    required String kind,
+    required String mime,
+    required File file,
+    String? fileName,
+  }) async {
+    if (kind != 'photo' && kind != 'video') return;
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(_gallerySavedKey) ?? <String>[];
+    if (saved.contains(id)) return;
+    await _galleryChannel.invokeMethod<String>('saveMedia', {
+      'id': id,
+      'path': file.path,
+      'mimeType': mime,
+      'fileName': fileName,
+    });
+    saved.add(id);
+    await prefs.setStringList(_gallerySavedKey, saved);
+  }
+
   Future<bool> downloadAndAcknowledge({
     required Map<String, dynamic> item,
     required String room,
@@ -270,6 +294,16 @@ class MediaService {
       final mime = item['mime_type'] as String;
       final file = await localFile(id, mime);
     if (await file.exists() && await file.length() > 0) {
+      // Si el archivo ya estaba en el almacenamiento privado de Audiochat,
+      // también lo publicamos en la galería al actualizar a esta versión.
+      try {
+        await _ensureGalleryCopy(
+          id: id, kind: item['kind'] as String? ?? '',
+          mime: mime, file: file, fileName: item['file_name'] as String?,
+        );
+      } catch (_) {
+        // La descarga y el chat siguen funcionando aunque la galería falle.
+      }
       if (_acknowledged.add(id)) {
         try {
           await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
@@ -296,6 +330,15 @@ class MediaService {
       if (await part.length() == 0) throw const HttpException('El archivo descargado está vacío');
       if (await file.exists()) await file.delete();
       await part.rename(file.path);
+      // Copia a MediaStore: aparecerá en Galería/Fotos fuera de Audiochat.
+      try {
+        await _ensureGalleryCopy(
+          id: id, kind: item['kind'] as String? ?? '',
+          mime: mime, file: file, fileName: item['file_name'] as String?,
+        );
+      } catch (_) {
+        // No perder el mensaje ni impedir el ACK por un fallo del indexado.
+      }
       await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
       _acknowledged.add(id);
       return true;
