@@ -1111,14 +1111,17 @@ Future<void> _pumpDownloads() async {
     final m = _dlQueue.removeAt(0);
     final id = m['id'] as String;
     try {
-      await _download(id, m['audio_url'] as String);
+      await _download(
+        id, m['audio_url'] as String,
+        expectedBytes: (m['size_bytes'] as num?)?.toInt(),
+      );
     } catch (_) {}
     _dlQueued.remove(id);
   }
   _dlRunning = false;
 }
 
-Future<void> _download(String id, String url) async {
+Future<void> _download(String id, String url, {int? expectedBytes}) async {
   final dst = await localFile(id);
   final part = File('${dst.path}.part');
   final client = HttpClient();
@@ -1132,6 +1135,11 @@ Future<void> _download(String id, String url) async {
       throw HttpException('HTTP ${res.statusCode}');
     }
     await res.pipe(part.openWrite());
+    final downloadedLength = await part.length();
+    if (downloadedLength <= 0) throw const HttpException('El audio descargado está vacío');
+    if (expectedBytes != null && expectedBytes > 0 && downloadedLength != expectedBytes) {
+      throw HttpException('El audio descargado está incompleto; no se confirma la copia.');
+    }
     await part.rename(dst.path);
     localIds.add(id);
     localTick.value++;
@@ -6233,7 +6241,10 @@ class _BubbleState extends State<Bubble> {
         if (url == null || url.isEmpty) {
           throw StateError('Este audio ya no está disponible en este móvil ni en el servidor.');
         }
-        await _download(id, url);
+        await _download(
+          id, url,
+          expectedBytes: (widget.m['size_bytes'] as num?)?.toInt(),
+        );
         file = await localFile(id);
       }
       if (!await file.exists()) {
