@@ -48,7 +48,7 @@ Deno.serve(async (req) => {
     }
 
     const bearer = req.headers.get("Authorization") ?? "";
-    const accessToken = bearer.replace(/^Bearer\\s+/i, "");
+    const accessToken = bearer.replace(/^Bearer\s+/i, "");
     const suppliedApiKey = req.headers.get("apikey") ?? "";
     const legacyAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     const legacyCall = !accessToken || accessToken === suppliedApiKey ||
