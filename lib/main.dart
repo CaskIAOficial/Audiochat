@@ -1769,6 +1769,48 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 }
 
+
+class _MiniPlayerBar extends StatelessWidget {
+  final List<Map<String, dynamic>> topics;
+  const _MiniPlayerBar({required this.topics});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _sharedPlayerTick,
+    builder: (context, _, __) {
+      if (_sharedPlayingMessageId == null) return const SizedBox.shrink();
+      final topic = topics.where((t) => '${t['id']}' == _sharedPlayingTopicId);
+      final topicName = topic.isEmpty ? 'Audio' : '${topic.first['name']}';
+      final player = _sharedChatAudioPlayer;
+      return Material(
+        color: kBarDark,
+        child: SafeArea(top: false, child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+          child: StreamBuilder<Duration>(
+            stream: player.onPositionChanged,
+            initialData: Duration.zero,
+            builder: (context, snap) {
+              final position = snap.data ?? Duration.zero;
+              return Row(children: [
+                const Icon(Icons.graphic_eq, color: kAccent),
+                const SizedBox(width: 8),
+                Expanded(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('🎤 $topicName', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(fmt(position.inSeconds), style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                ])),
+                IconButton(tooltip: 'Retroceder 10 segundos', visualDensity: VisualDensity.compact, onPressed: () async { final p = await player.getCurrentPosition() ?? Duration.zero; final v = p - const Duration(seconds: 10); await player.seek(v < Duration.zero ? Duration.zero : v); }, icon: const Icon(Icons.replay_10)),
+                IconButton(tooltip: player.state == PlayerState.playing ? 'Pausar' : 'Reproducir', visualDensity: VisualDensity.compact, onPressed: () async { if (player.state == PlayerState.playing) { await player.pause(); } else { await player.resume(); } await _updatePlaybackNotification(); }, icon: Icon(player.state == PlayerState.playing ? Icons.pause_circle_filled : Icons.play_circle_fill, color: kAccent, size: 30)),
+                IconButton(tooltip: 'Avanzar 10 segundos', visualDensity: VisualDensity.compact, onPressed: () async { final p = await player.getCurrentPosition() ?? Duration.zero; await player.seek(p + const Duration(seconds: 10)); }, icon: const Icon(Icons.forward_10)),
+                IconButton(tooltip: 'Cerrar reproductor', visualDensity: VisualDensity.compact, onPressed: () async { await player.stop(); _sharedPlayingMessageId = null; _sharedPlayingTopicId = null; await _clearSavedPlayback(); await _updatePlaybackNotification(); }, icon: const Icon(Icons.close)),
+              ]);
+            },
+          ),
+        )),
+      );
+    },
+  );
+}
+
 // ───────────────────────── Lista de temas ─────────────────────────
 
 const _suggestions = [
@@ -2528,6 +2570,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 );
               },
             ),
+      bottomNavigationBar: _MiniPlayerBar(topics: topics),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _newTopic,
         icon: const Icon(Icons.add),
@@ -2695,6 +2738,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     );
+  }
+
+  void _showChangelog() {
+    const versions = <(String, List<String>)>[
+      ('v80', [
+        'Al mover un audio, desaparece del tema anterior y se avisa en el tema nuevo.',
+        'Si el destinatario ya lo escuchó, recibe el aviso de que se ha movido, sin volver a marcarlo como pendiente.',
+        'Si aún no lo escuchó, conserva el estado de no escuchado y la notificación cambia al tema nuevo.',
+        'Panel de emojis estilo WhatsApp: puedes insertar varios seguidos sin cerrar el panel y volver al teclado con una X.',
+        'Reproductor compacto al volver a la lista de temas, con pausa, avance, retroceso y cerrar.',
+        'Controles de reproducción en la notificación de Android.',
+        'Historial acumulado de novedades en Ajustes.',
+      ]),
+      ('v79', [
+        'Reanudar audios desde la posición guardada después de cerrar la aplicación.',
+        'Marcar audios recibidos como no escuchados solo en este móvil.',
+        'Mover mensajes y archivos entre temas y responder a archivos deslizando.',
+        'Audios no escuchados más visibles y botón de emojis junto al cuadro de escritura.',
+      ]),
+    ];
+    showDialog<void>(context: context, builder: (c) => AlertDialog(
+      title: const Text('Novedades de Audiochat'),
+      content: SizedBox(width: double.maxFinite, child: ListView(shrinkWrap: true, children: [
+        for (final version in versions) ...[
+          Text(version.$1, style: const TextStyle(fontWeight: FontWeight.bold, color: kAccent)),
+          const SizedBox(height: 6),
+          for (final item in version.$2) Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('•  '), Expanded(child: Text(item))]),
+          ),
+          const Divider(),
+        ],
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cerrar'))],
+    ));
   }
 
   Future<void> _export() async {
@@ -3111,6 +3189,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: const Text('Buscar actualización'),
             subtitle: Text('Versión $_buildNumber'),
             onTap: () => checkUpdate(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.new_releases_outlined, color: kAccent),
+            title: const Text('Nuevo'),
+            subtitle: const Text('Todas las novedades acumuladas de Audiochat'),
+            onTap: _showChangelog,
           ),
           ListTile(
             leading: const Icon(Icons.logout),
