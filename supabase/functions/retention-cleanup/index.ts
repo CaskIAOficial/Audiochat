@@ -70,14 +70,15 @@ async function deleteRemotePayload(message: any) {
     return { type: "audio", id: message.id };
   }
   if (message.kind === "text") {
-    const { error } = await admin.from("messages").delete().eq("id", message.id);
+    const { error } = await admin.from("messages")
+      .update({ body: null, remote_deleted_at: new Date().toISOString() }).eq("id", message.id);
     if (error) throw error;
     return { type: "text", id: message.id };
   }
   return null;
 }
 
-async function cleanRoom(room: string, quotaBytes: number) {
+async function cleanRoom(room: string, quotaBytes: number, minimumKeepFraction: number) {
   const { data: devicesRows, error: devicesError } = await admin.from("push_tokens")
     .select("device_id").eq("room", room);
   if (devicesError) throw devicesError;
@@ -88,14 +89,15 @@ async function cleanRoom(room: string, quotaBytes: number) {
   const total = rows.reduce((sum, row) => sum + sizeOf(row), 0);
   if (!rows.length || total <= 0) return { room, before_bytes: total, deleted: 0 };
 
-  // Se protege el 30 % más reciente por volumen real aproximado, no por número de mensajes.
+  // Se conserva al menos el 40 % de la cuota remota con los mensajes más recientes.
+  const minimumBytes = Math.min(total, Math.ceil(quotaBytes * minimumKeepFraction));
   const newest = [...rows].sort((a, b) =>
     new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   );
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
   for (const row of newest) {
-    if (protectedBytes >= total * 0.3) break;
+    if (protectedBytes >= minimumBytes) break;
     protectedIds.add(row.id);
     protectedBytes += sizeOf(row);
   }
@@ -120,17 +122,18 @@ async function cleanRoom(room: string, quotaBytes: number) {
   };
 
   // Política de antigüedad independiente: retirar lo más antiguo que ya tenga 20 días.
+  const maxFreed = Math.max(0, total - minimumBytes);
+  // Retención por antigüedad (20 días), sin cruzar el suelo del 40 % de cuota.
   for (const row of eligible) {
+    if (freed >= maxFreed) break;
     if (now - new Date(row.created_at).getTime() < twentyDays) continue;
     await runDelete(row);
   }
 
-  // Al alcanzar el 90 %, intentar liberar el 50 % del volumen actual,
-  // sin tocar nunca los mensajes que forman el 30 % más reciente.
-  if (total >= quotaBytes * 0.9) {
-    const target = Math.ceil(total * 0.5);
+  // Al alcanzar el 90 %, retirar todo lo que exceda el suelo del 40 % de cuota.
+  if (total >= quotaBytes * 0.9 && freed < maxFreed) {
     for (const row of eligible) {
-      if (freed >= target) break;
+      if (freed >= maxFreed) break;
       if (removedIds.has(row.id)) continue;
       await runDelete(row);
     }
@@ -145,7 +148,7 @@ Deno.serve(async (req: Request) => {
   try {
     const supplied = req.headers.get("x-audiochat-cron-token") ?? "";
     const { data: config, error } = await admin.from("retention_config")
-      .select("cron_token_hash,quota_bytes").eq("id", true).single();
+      .select("cron_token_hash,quota_bytes,minimum_keep_fraction").eq("id", true).single();
     if (error) throw error;
     if (!supplied || await sha256(supplied) !== config.cron_token_hash) {
       return json({ error: "Unauthorized" }, 401);
@@ -154,7 +157,13 @@ Deno.serve(async (req: Request) => {
     if (roomError) throw roomError;
     const uniqueRooms = [...new Set((rooms ?? []).map((r) => r.room as string))];
     const results = [];
-    for (const room of uniqueRooms) results.push(await cleanRoom(room, Number(config.quota_bytes)));
+    for (const room of uniqueRooms) {
+      results.push(await cleanRoom(
+        room,
+        Number(config.quota_bytes),
+        Number(config.minimum_keep_fraction ?? 0.40),
+      ));
+    }
     return json({ ok: true, results });
   } catch (error) {
     console.error("retention-cleanup:", error);
