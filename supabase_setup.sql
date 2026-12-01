@@ -33,8 +33,7 @@ create table if not exists room_settings (
 );
 alter table room_settings enable row level security;
 drop policy if exists "settings abiertos" on room_settings;
-create policy "settings abiertos" on room_settings
-  for all to anon using (true) with check (true);
+-- La política autenticada se crea en supabase-retention.sql (v84).
 
 -- Mensajes marcados como MUY IMPORTANTES
 alter table messages add column if not exists important boolean not null default false;
@@ -58,8 +57,7 @@ create table if not exists audio_requests (
 create index if not exists audio_requests_room_idx on audio_requests (room, created_at);
 alter table audio_requests enable row level security;
 drop policy if exists "peticiones abiertas" on audio_requests;
-create policy "peticiones abiertas" on audio_requests
-  for all to anon using (true) with check (true);
+-- La política autenticada se crea en supabase-retention.sql (v84).
 
 -- Tabla para mantener el proyecto despierto (la rellena GitHub cada día)
 create table if not exists keepalive (
@@ -78,12 +76,8 @@ alter table topics enable row level security;
 alter table messages enable row level security;
 
 drop policy if exists "topics abiertos" on topics;
-create policy "topics abiertos" on topics
-  for all to anon using (true) with check (true);
-
 drop policy if exists "messages abiertos" on messages;
-create policy "messages abiertos" on messages
-  for all to anon using (true) with check (true);
+-- Las políticas de acceso solo para los dos usuarios se crean en supabase-retention.sql (v84).
 
 -- Tiempo real (para que los audios lleguen al instante)
 do $$
@@ -108,20 +102,13 @@ end $$;
 
 -- Carpeta de almacenamiento para los audios
 insert into storage.buckets (id, name, public)
-values ('audios', 'audios', true)
-on conflict (id) do nothing;
+values ('audios', 'audios', false)
+on conflict (id) do update set public = false;
 
 drop policy if exists "subir audios" on storage.objects;
-create policy "subir audios" on storage.objects
-  for insert to anon with check (bucket_id = 'audios');
-
 drop policy if exists "borrar audios" on storage.objects;
-create policy "borrar audios" on storage.objects
-  for delete to anon using (bucket_id = 'audios');
-
 drop policy if exists "leer audios" on storage.objects;
-create policy "leer audios" on storage.objects
-  for select to anon using (bucket_id = 'audios');
+-- Las políticas privadas para miembros se crean en supabase-retention.sql (v84).
 
 -- Responder a un mensaje concreto (deslizar) y tics de visto / escuchado
 alter table messages add column if not exists reply_to uuid;
