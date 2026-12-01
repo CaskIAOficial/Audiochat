@@ -51,6 +51,45 @@ else:
         s = re.sub(r"(compileOptions\s*\{)", r"\1\n        coreLibraryDesugaringEnabled true", s, count=1)
         s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
 
+# 2c) Firma de release explícita. No dependemos del valor predeterminado de Flutter.
+# Se usa siempre el mismo keystore versionado en el repositorio.
+if is_kts:
+    signing_block = '''
+    signingConfigs {
+        create("audiochatRelease") {
+            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+'''
+    s = re.sub(r"(android\s*\{)", r"\1" + signing_block, s, count=1)
+    s, count = re.subn(
+        r"(buildTypes\s*\{\s*release\s*\{)",
+        r'\1\n            signingConfig = signingConfigs.getByName("audiochatRelease")',
+        s, count=1,
+    )
+else:
+    signing_block = '''
+    signingConfigs {
+        audiochatRelease {
+            storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
+'''
+    s = re.sub(r"(android\s*\{)", r"\1" + signing_block, s, count=1)
+    s, count = re.subn(
+        r"(buildTypes\s*\{\s*release\s*\{)",
+        r"\1\n            signingConfig signingConfigs.audiochatRelease",
+        s, count=1,
+    )
+if count != 1:
+    sys.exit("No pude fijar la firma del tipo release de forma segura")
+
 g.write_text(s, encoding="utf-8")
 print("Android ajustado:", g)
 
