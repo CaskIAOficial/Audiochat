@@ -8,6 +8,92 @@ drop index if exists public.push_tokens_room_participant_uidx;
 create unique index if not exists push_tokens_room_user_uidx
   on public.push_tokens (room, user_id) where user_id is not null;
 
+create table if not exists public.room_members (
+  room text not null,
+  slot smallint not null check (slot between 1 and 2),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  device_id text not null check (length(device_id) between 1 and 200),
+  participant_name text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (room, slot),
+  unique (room, user_id),
+  unique (room, device_id)
+);
+alter table public.room_members enable row level security;
+revoke all on public.room_members from anon, authenticated;
+grant all on public.room_members to service_role;
+
+-- Reserva atómica de uno de los dos puestos. Solo el alta inicial exige uno
+-- de los dos dispositivos que ya existían en la sala; un usuario ya vinculado
+-- puede recuperar su propio puesto al reinstalar o cambiar de móvil.
+create or replace function public.audiochat_claim_room_member(
+  p_room text,
+  p_user_id uuid,
+  p_device_id text,
+  p_participant_name text,
+  p_allow_new boolean default false
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  existing_slot smallint;
+  free_slot smallint;
+  member_count integer;
+begin
+  if p_room <> 'pinga' or p_user_id is null or
+     p_device_id is null or length(p_device_id) < 1 or length(p_device_id) > 200 or
+     p_participant_name is null or length(trim(p_participant_name)) < 1 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_data');
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext(p_room));
+  select slot into existing_slot from public.room_members
+    where room = p_room and user_id = p_user_id for update;
+  if existing_slot is not null then
+    update public.room_members
+      set device_id = p_device_id, participant_name = left(trim(p_participant_name), 80),
+          updated_at = now()
+      where room = p_room and user_id = p_user_id;
+    return jsonb_build_object('ok', true, 'slot', existing_slot, 'existing', true);
+  end if;
+
+  if not p_allow_new then
+    return jsonb_build_object('ok', false, 'reason', 'account_not_linked');
+  end if;
+
+  if not exists (
+    select 1 from public.push_tokens
+    where room = p_room and device_id = p_device_id
+  ) then
+    return jsonb_build_object('ok', false, 'reason', 'device_not_pre_registered');
+  end if;
+
+  select count(*) into member_count from public.room_members where room = p_room;
+  if member_count >= 2 then
+    return jsonb_build_object('ok', false, 'reason', 'room_full');
+  end if;
+
+  select candidate into free_slot
+    from generate_series(1, 2) as candidate
+    where not exists (
+      select 1 from public.room_members
+      where room = p_room and slot = candidate
+    )
+    order by candidate limit 1;
+
+  insert into public.room_members(room, slot, user_id, device_id, participant_name)
+    values (p_room, free_slot, p_user_id, p_device_id, left(trim(p_participant_name), 80));
+  return jsonb_build_object('ok', true, 'slot', free_slot, 'existing', false);
+exception when unique_violation then
+  return jsonb_build_object('ok', false, 'reason', 'device_or_account_already_linked');
+end;
+$;
+revoke all on function public.audiochat_claim_room_member(text, uuid, text, text, boolean) from public, anon, authenticated;
+grant execute on function public.audiochat_claim_room_member(text, uuid, text, text, boolean) to service_role;
+
 create unique index if not exists push_tokens_room_participant_uidx
   on public.push_tokens (room, lower(participant_name))
   where participant_name is not null and length(trim(participant_name)) > 0;
@@ -37,8 +123,8 @@ security definer
 set search_path = public, pg_temp
 as $
   select exists (
-    select 1 from public.push_tokens pt
-    where pt.room = target_room and pt.user_id = auth.uid()
+    select 1 from public.room_members rm
+    where rm.room = target_room and rm.user_id = auth.uid()
   );
 $;
 revoke all on function public.audiochat_is_member(text) from public, anon;
