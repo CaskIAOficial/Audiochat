@@ -34,13 +34,14 @@ Deno.serve(async (req) => {
       return Response.json({ error: "Invalid API key" }, { status: 401, headers: corsHeaders });
     }
 
-    const { room, device_id, token, platform = "android", action = "register" } = await req.json();
+    const { room, device_id, token, platform = "android", participant_name = "", action = "register" } = await req.json();
     if (
       typeof room !== "string" || room.trim().length < 4 || room.length > 128 ||
       typeof device_id !== "string" || device_id.length < 1 || device_id.length > 200 ||
       !["register", "unregister"].includes(action) ||
       (action === "register" && (typeof token !== "string" || token.length < 20 || token.length > 4096)) ||
-      (action === "register" && platform !== "android")
+      (action === "register" && platform !== "android") ||
+      (action === "register" && (typeof participant_name !== "string" || participant_name.trim().length < 1 || participant_name.length > 80))
     ) {
       return Response.json({ error: "Invalid registration data" }, { status: 400, headers: corsHeaders });
     }
@@ -58,9 +59,30 @@ Deno.serve(async (req) => {
       return Response.json({ unregistered: true }, { headers: corsHeaders });
     }
 
+    const cleanRoom = room.trim();
+    const cleanName = participant_name.trim();
+    const { data: byName, error: nameError } = await supabase.from("push_tokens")
+      .select("device_id").eq("room", cleanRoom).ilike("participant_name", cleanName)
+      .maybeSingle();
+    if (nameError) throw nameError;
+    let previousId = byName?.device_id as string | undefined;
+    if (!previousId) {
+      const { data: previousMessage, error: previousMessageError } = await supabase.from("messages")
+        .select("sender_id").eq("room", cleanRoom).eq("sender_name", cleanName)
+        .order("created_at", { ascending: false }).limit(1).maybeSingle();
+      if (previousMessageError) throw previousMessageError;
+      previousId = previousMessage?.sender_id as string | undefined;
+    }
+    if (previousId && previousId !== device_id) {
+      await supabase.from("message_download_acks").delete()
+        .eq("room", cleanRoom).eq("device_id", previousId);
+      await supabase.from("push_tokens").delete()
+        .eq("room", cleanRoom).eq("device_id", previousId);
+    }
     const { error } = await supabase.from("push_tokens").upsert({
-      room: room.trim(),
+      room: cleanRoom,
       device_id,
+      participant_name: cleanName,
       token,
       platform,
       updated_at: new Date().toISOString(),
