@@ -847,8 +847,8 @@ List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) 
   return sorted(merged.values.toList());
 }
 
-Future<void> persistMessageCache(List<Map<String, dynamic>> rows) async {
-  if (room.isEmpty || _cachedRoomCode != room) return;
+Future<bool> persistMessageCache(List<Map<String, dynamic>> rows) async {
+  if (room.isEmpty || _cachedRoomCode != room) return false;
   try {
     for (final row in rows) {
       if (row['_local_cache_only'] == true) continue;
@@ -860,8 +860,10 @@ Future<void> persistMessageCache(List<Map<String, dynamic>> rows) async {
     await temp.writeAsString(jsonEncode(_cachedRoomMessages.values.toList()), flush: true);
     if (await file.exists()) await file.delete();
     await temp.rename(file.path);
+    return true;
   } catch (e) {
     debugPrint('Audiochat: no se pudo guardar la copia local del historial: $e');
+    return false;
   }
 }
 
@@ -2475,8 +2477,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final data = mergeMessageCache(raw);
     unawaited(() async {
-      await persistMessageCache(data);
-      await ackDownloadedMessages(raw);
+      final cached = await persistMessageCache(data);
+      if (cached) await ackDownloadedMessages(raw);
     }());
     if (!firstLoad) {
       final newByTopic = <String, int>{};
