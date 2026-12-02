@@ -3042,7 +3042,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Aviso al 90 %; después se elimina aproximadamente la mitad de los archivos más antiguos, sin bajar del 40 % reservado. Solo se limpian archivos confirmados en los dos móviles. No caducan a los 20 días y nunca se borran las copias locales.',
+                    'A los 20 días se limpian los archivos antiguos y, al llegar al 90 %, se elimina aproximadamente la mitad de los más antiguos. Se reserva como mínimo el 20 % de la nube y solo se borran archivos confirmados en los dos móviles. Las copias locales nunca se eliminan.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
