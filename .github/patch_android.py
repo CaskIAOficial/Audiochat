@@ -152,6 +152,7 @@ activity.parent.mkdir(parents=True, exist_ok=True)
 activity.write_text('''package com.amigos.audio_chat
 
 import android.content.ContentValues
+import android.content.ContentUris
 import android.content.Intent
 import android.os.Build
 import android.provider.MediaStore
@@ -219,10 +220,30 @@ class MainActivity : FlutterActivity() {
                     val collection = if (isVideo) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                                      else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                     val extension = source.extension.ifBlank { if (isVideo) "mp4" else "jpg" }
+                    val displayName = "Audiochat_${id}.${extension}"
+                    val relativePath = if (isVideo) "Movies/Audiochat" else "Pictures/Audiochat"
+                    // La clave de galería puede haberse perdido al borrar los datos
+                    // de la app. Buscar por ID evita volver a crear una copia duplicada.
+                    val existingUri = contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+                        arrayOf(displayName, relativePath),
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val existingId = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
+                            ContentUris.withAppendedId(collection, existingId)
+                        } else null
+                    }
+                    if (existingUri != null) {
+                        result.success(existingUri.toString())
+                        return@setMethodCallHandler
+                    }
                     val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, "Audiochat_${id}.${extension}")
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                         put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, if (isVideo) "Movies/Audiochat" else "Pictures/Audiochat")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                         put(MediaStore.MediaColumns.IS_PENDING, 1)
                     }
                     val uri = contentResolver.insert(collection, values)
