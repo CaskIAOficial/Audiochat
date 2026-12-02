@@ -925,13 +925,14 @@ Future<void> _pumpDownloads() async {
         await _download(id, m['audio_url'] as String);
         await _clearAudioDownloadFailure(id);
       } catch (_) {
-        await _recordAudioDownloadFailure(id);
+        try { await _recordAudioDownloadFailure(id); } catch (_) {}
       } finally {
         _dlQueued.remove(id);
       }
     }
   } finally {
     _dlRunning = false;
+    if (_dlQueue.isNotEmpty) unawaited(_pumpDownloads());
   }
 }
 
