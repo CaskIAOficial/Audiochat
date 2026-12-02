@@ -155,12 +155,16 @@ class MediaService {
     }
   }
 
-  Future<void> register(String room, String deviceId) async {
-    await _request(action: 'register', room: room, deviceId: deviceId);
+  Future<void> register(String room, String deviceId, {String? senderName}) async {
+    await _request(action: 'register', room: room, deviceId: deviceId, sender: senderName);
   }
 
-  Future<Map<String, dynamic>> list(String room, String deviceId, String topicId) =>
-      _request(action: 'list', room: room, deviceId: deviceId, topicId: topicId);
+  Future<Map<String, dynamic>> list(
+    String room, String deviceId, String topicId, {String? senderName}
+  ) => _request(
+    action: 'list', room: room, deviceId: deviceId,
+    topicId: topicId, sender: senderName,
+  );
 
   Future<Map<String, dynamic>?> getItem({
     required String room,
