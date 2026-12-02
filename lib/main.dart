@@ -2560,7 +2560,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       for (final topic in topics) {
         if (!mounted) break;
         try {
-          final result = await mediaService.list(room, deviceId, '${topic['id']}');
+          final result = await mediaService.list(room, deviceId, '${topic['id']}', senderName: myName);
           mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
           mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
           final events = ((result['events'] as List?) ?? const [])
@@ -4058,7 +4058,7 @@ String quoteText(Map<String, dynamic> m) {
       // Dar prioridad a los archivos que el usuario dejó pendientes: se
       // reintentan antes de continuar con la sincronización de la galería.
       await mediaService.flushPendingUploads();
-      final result = await mediaService.list(room, deviceId, topicId);
+      final result = await mediaService.list(room, deviceId, topicId, senderName: myName);
       mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
       mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
       final rows = ((result['items'] as List?) ?? const [])
