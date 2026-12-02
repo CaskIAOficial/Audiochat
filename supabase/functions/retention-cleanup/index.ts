@@ -81,7 +81,7 @@ async function deleteRemotePayload(message: any) {
   return null;
 }
 
-async function cleanRoom(room: string, quotaBytes: number, minimumKeepFraction: number) {
+async function cleanRoom(room: string, quotaBytes: number, minimumKeepFraction: number, cleanupFraction: number) {
   const { data: devicesRows, error: devicesError } = await admin.from("room_members")
     .select("device_id").eq("room", room);
   if (devicesError) throw devicesError;
@@ -137,16 +137,18 @@ async function cleanRoom(room: string, quotaBytes: number, minimumKeepFraction: 
     await runDelete(row);
   }
 
-  // Al alcanzar el 90 %, retirar todo lo que exceda el suelo del 40 % de cuota.
-  if (total >= quotaBytes * 0.9 && freed < maxFreed) {
+  // Al alcanzar el 90 %, liberar aproximadamente el 50 % del uso inicial,
+  // respetando el mínimo protegido y descontando lo ya retirado por antigüedad.
+  const cleanupTarget = Math.min(maxFreed, Math.ceil(total * cleanupFraction));
+  if (total >= quotaBytes * 0.9 && freed < cleanupTarget) {
     for (const row of eligible) {
-      if (freed >= maxFreed) break;
+      if (freed >= cleanupTarget) break;
       if (removedIds.has(row.id)) continue;
       await runDelete(row);
     }
   }
 
-  return { room, before_bytes: total, deleted, freed_bytes: freed, protected_newest_bytes: protectedBytes };
+  return { room, before_bytes: total, deleted, freed_bytes: freed, cleanup_target_bytes: cleanupTarget, protected_newest_bytes: protectedBytes };
 }
 
 Deno.serve(async (req: Request) => {
@@ -155,7 +157,7 @@ Deno.serve(async (req: Request) => {
   try {
     const supplied = req.headers.get("x-audiochat-cron-token") ?? "";
     const { data: config, error } = await admin.from("retention_config")
-      .select("cron_token_hash,quota_bytes,minimum_keep_fraction").eq("id", true).single();
+      .select("cron_token_hash,quota_bytes,minimum_keep_fraction,cleanup_fraction").eq("id", true).single();
     if (error) throw error;
     if (!supplied || await sha256(supplied) !== config.cron_token_hash) {
       return json({ error: "Unauthorized" }, 401);
@@ -169,6 +171,7 @@ Deno.serve(async (req: Request) => {
         room,
         Number(config.quota_bytes),
         Number(config.minimum_keep_fraction ?? 0.40),
+        Math.max(0.10, Math.min(0.90, Number(config.cleanup_fraction ?? 0.50))),
       ));
     }
     return json({ ok: true, results });

@@ -5,6 +5,7 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const BUCKET = "media";
 const QUOTA = 1024 * 1024 * 1024;
 const MAX_FILE = 45 * 1024 * 1024;
+const MEDIA_RETENTION_DAYS = 20;
 const ALLOWED = new Set([
   "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
   "video/mp4", "video/quicktime", "video/webm",
@@ -135,14 +136,75 @@ async function emitToRooms(eventType: string, details: Record<string, unknown>) 
   if (insertError) throw insertError;
 }
 
+async function cleanupExpiredMedia() {
+  const { data: config, error: configError } = await admin.from("media_config")
+    .select("quota_bytes").eq("id", true).single();
+  if (configError) throw configError;
+  const quota = Number(config.quota_bytes ?? QUOTA);
+  const minimumKeepFraction = 0.20;
+  const minimumKeepBytes = quota * minimumKeepFraction;
+  const allItems: Array<{id:string;room_hash:string;object_path:string;size_bytes:number|string;created_at:string}> = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await admin.from("media_items")
+      .select("id,room_hash,object_path,size_bytes,created_at")
+      .is("remote_deleted_at", null)
+      .order("created_at", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    allItems.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  const protectedIds = new Set<string>();
+  let protectedBytes = 0;
+  for (const item of [...allItems].reverse()) {
+    if (protectedBytes >= minimumKeepBytes) break;
+    protectedIds.add(item.id);
+    protectedBytes += Number(item.size_bytes || 0);
+  }
+  const cutoff = Date.now() - MEDIA_RETENTION_DAYS * 86400000;
+  let deleted = 0;
+  let freed = 0;
+  for (const item of allItems) {
+    if (new Date(item.created_at).getTime() > cutoff) break;
+    if (protectedIds.has(item.id)) continue;
+    const { data: room, error: roomError } = await admin.from("media_rooms")
+      .select("expected_devices").eq("room_hash", item.room_hash).single();
+    if (roomError) throw roomError;
+    const { count: devices, error: devicesError } = await admin.from("media_devices")
+      .select("*", { count: "exact", head: true }).eq("room_hash", item.room_hash);
+    if (devicesError) throw devicesError;
+    if ((devices ?? 0) < room.expected_devices) continue;
+    const { count: acks, error: ackError } = await admin.from("media_download_acks")
+      .select("*", { count: "exact", head: true }).eq("item_id", item.id)
+      .eq("room_hash", item.room_hash);
+    if (ackError) throw ackError;
+    if ((acks ?? 0) < room.expected_devices) continue;
+    const { error: removeError } = await admin.storage.from(BUCKET).remove([item.object_path]);
+    if (removeError) throw removeError;
+    const { error: updateError } = await admin.from("media_items")
+      .update({ remote_deleted_at: new Date().toISOString() }).eq("id", item.id);
+    if (updateError) throw updateError;
+    deleted++;
+    freed += Number(item.size_bytes || 0);
+  }
+  if (deleted > 0) {
+    await emitToRooms("cleanup_completed", {
+      reason: "retention_20_days", deleted_files: deleted, freed_bytes: freed,
+      minimum_keep_fraction: minimumKeepFraction,
+    });
+  }
+  return { expired_deleted: deleted, expired_freed_bytes: freed, protected_newest_bytes: protectedBytes };
+}
+
 async function scheduledCleanup() {
   const { data: config, error } = await admin.from("media_config")
     .select("*").eq("id", true).single();
   if (error) throw error;
+  const expired = await cleanupExpiredMedia();
   const used = await usedBytes();
   const quota = Number(config.quota_bytes);
   if (used < quota * Number(config.cleanup_threshold)) {
-    return { skipped: true, reason: "below_threshold", used_bytes: used };
+    return { ...expired, skipped: true, reason: "below_threshold", used_bytes: used };
   }
   if (!config.warning_sent_at) {
     await emitToRooms("storage_warning", {
@@ -151,22 +213,22 @@ async function scheduledCleanup() {
     await admin.from("media_config").update({
       warning_sent_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }).eq("id", true);
-    return { warning_sent: true, used_bytes: used };
+    return { ...expired, warning_sent: true, used_bytes: used };
   }
   if (Date.now() - new Date(config.warning_sent_at).getTime() < 3600000) {
     return { waiting_for_warning_window: true, used_bytes: used };
   }
-  const result = await cleanupOldest(undefined, Number(config.minimum_keep_fraction));
+  const result = await cleanupOldest();
   const after = await usedBytes();
   if (after < quota * Number(config.warning_threshold)) {
     await admin.from("media_config").update({
       warning_sent_at: null, uploads_paused: false, updated_at: new Date().toISOString(),
     }).eq("id", true);
   }
-  return { ...result, used_after_bytes: after };
+  return { ...expired, ...result, used_after_bytes: after };
 }
 
-async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFraction?: number) {
+async function cleanupOldest(requiredBytes?: number) {
   const before = await usedBytes();
   // En una subida prioritaria solo liberar el espacio que falta. La limpieza
   // programada conserva su objetivo de liberar aproximadamente el 50 %.
@@ -186,8 +248,8 @@ async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFracti
   }
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
-  // Nunca bajar del 40 % de la cuota remota acordado para Audiochat.
-  const minimumKeepFraction = Math.max(0.40, Math.min(0.95, configuredMinimumKeepFraction ?? 0.40));
+  // Para fotos, vídeos y documentos se reserva como mínimo el 20 % de la cuota remota.
+  const minimumKeepFraction = 0.20;
   const { data: cleanupConfig, error: cleanupConfigError } = await admin.from("media_config")
     .select("quota_bytes").eq("id", true).single();
   if (cleanupConfigError) throw cleanupConfigError;
@@ -319,17 +381,55 @@ Deno.serve(async (req: Request) => {
       }
       await registerDevice(roomHash, deviceId, participantName, authUserId);
     } else {
-      // Compatibilidad con el cliente clásico v81: solo se aceptan los dos
-      // dispositivos que ya estaban registrados antes de retirar el inicio
-      // de sesión. No se crea ni se ocupa un puesto nuevo desde una llamada anónima.
+      // Recuperación tras borrar datos/reinstalar: el device_id cambia, pero
+      // el nombre del participante identifica su puesto anterior. Solo se
+      // permite si el nombre coincide exactamente y aparece una única vez.
       const { data: legacyDevice, error: legacyDeviceError } = await admin.from("media_devices")
-        .select("device_id").eq("room_hash", roomHash).eq("device_id", deviceId).maybeSingle();
+        .select("device_id,participant_name").eq("room_hash", roomHash)
+        .eq("device_id", deviceId).maybeSingle();
       if (legacyDeviceError) throw legacyDeviceError;
-      if (!legacyDevice) return json({ error: "Este móvil no está entre los dos dispositivos registrados." }, 403);
-      const { error: seenError } = await admin.from("media_devices")
-        .update({ last_seen_at: new Date().toISOString() })
-        .eq("room_hash", roomHash).eq("device_id", deviceId);
-      if (seenError) throw seenError;
+      if (!legacyDevice) {
+        const requestedName = participantName.trim().toLocaleLowerCase();
+        if (!requestedName) return json({ error: "Falta el nombre del participante para recuperar sus archivos." }, 403);
+        const { data: candidates, error: candidatesError } = await admin.from("media_devices")
+          .select("device_id,participant_name").eq("room_hash", roomHash);
+        if (candidatesError) throw candidatesError;
+        const matches = [];
+        for (const row of candidates ?? []) {
+          let savedName = (row.participant_name ?? "").trim().toLocaleLowerCase();
+          // En instalaciones antiguas el nombre puede estar guardado solo
+          // en los metadatos de los archivos enviados por ese dispositivo.
+          if (!savedName) {
+            const { data: oldMedia, error: oldMediaError } = await admin.from("media_items")
+              .select("sender_name").eq("room_hash", roomHash)
+              .eq("sender_device_id", row.device_id).not("sender_name", "is", null);
+            if (oldMediaError) throw oldMediaError;
+            const names = [...new Set((oldMedia ?? []).map((item) =>
+              (item.sender_name ?? "").trim().toLocaleLowerCase()
+            ).filter(Boolean))];
+            if (names.length === 1) savedName = names[0];
+          }
+          if (savedName === requestedName) matches.push(row);
+        }
+        if (matches.length !== 1) {
+          return json({ error: matches.length > 1
+            ? "El nombre aparece en más de un dispositivo; no se puede recuperar de forma segura."
+            : "No se encontró el puesto anterior con ese nombre. Comprueba que has escrito tu nombre habitual." }, 403);
+        }
+        const previousId = matches[0].device_id as string;
+        // Las confirmaciones del dispositivo antiguo no cuentan para el nuevo.
+        await admin.from("media_download_acks").delete()
+          .eq("room_hash", roomHash).eq("device_id", previousId);
+        const { error: moveDeviceError } = await admin.from("media_devices")
+          .update({ device_id: deviceId, participant_name: participantName.trim().slice(0, 80), last_seen_at: new Date().toISOString() })
+          .eq("room_hash", roomHash).eq("device_id", previousId);
+        if (moveDeviceError) throw moveDeviceError;
+      } else {
+        const { error: seenError } = await admin.from("media_devices")
+          .update({ last_seen_at: new Date().toISOString(), participant_name: participantName.trim().slice(0, 80) || legacyDevice.participant_name })
+          .eq("room_hash", roomHash).eq("device_id", deviceId);
+        if (seenError) throw seenError;
+      }
     }
 
     if (action === "register") return json({ registered: true });
@@ -485,7 +585,6 @@ Deno.serve(async (req: Request) => {
         // más antiguos que ya estén descargados y confirmados por ambos móviles.
         const result = await cleanupOldest(
           Math.max(0, used + bytes.length - Number(config.quota_bytes)),
-          Number(config.minimum_keep_fraction),
         );
         used = await usedBytes();
         if (used + bytes.length > Number(config.quota_bytes)) {
@@ -538,7 +637,7 @@ Deno.serve(async (req: Request) => {
       } else if (used >= Number(freshConfig.quota_bytes) * Number(freshConfig.cleanup_threshold) &&
           freshConfig.warning_sent_at &&
           Date.now() - new Date(freshConfig.warning_sent_at).getTime() >= 3600000) {
-        await cleanupOldest(undefined, Number(freshConfig.minimum_keep_fraction));
+        await cleanupOldest();
       }
       const { data: signed, error: signError } = await admin.storage.from(BUCKET).createSignedUrl(path, 900);
       if (signError) throw signError;

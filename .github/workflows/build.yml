@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
 
+# Evita compilaciones simultáneas redundantes al actualizar una misma PR/rama.
+concurrency:
+  group: audiochat-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -72,6 +77,22 @@ jobs:
           BUILD_NUMBER=$((LATEST_NUMBER + 1))
           echo "Preparando Audiochat v$BUILD_NUMBER"
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          # Si quedó una etiqueta huérfana al borrar una Release, quitarla
+          # solo después de comprobar que no existe una Release publicada.
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] &&
+             git ls-remote --exit-code --tags origin "refs/tags/v$BUILD_NUMBER" >/dev/null 2>&1; then
+            RELEASE_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+              "https://api.github.com/repos/CaskIAOficial/Audiochat/releases/tags/v$BUILD_NUMBER")
+            if [ "$RELEASE_STATUS" = "200" ]; then
+              echo "::error::La Release v$BUILD_NUMBER ya existe; no se sobrescribirá."
+              exit 1
+            elif [ "$RELEASE_STATUS" = "404" ]; then
+              git push origin --delete "refs/tags/v$BUILD_NUMBER"
+            else
+              echo "::error::No se pudo verificar si existe la Release v$BUILD_NUMBER (HTTP $RELEASE_STATUS)."
+              exit 1
+            fi
+          fi
           flutter build apk --release --build-number="$BUILD_NUMBER" \
             --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \

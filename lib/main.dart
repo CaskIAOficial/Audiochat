@@ -309,6 +309,7 @@ Future<void> _registerDeviceToken(String token) async {
       body: {
         'room': room,
         'device_id': deviceId,
+        'participant_name': myName,
         'token': token,
         'platform': 'android',
       },
@@ -339,6 +340,24 @@ String get deviceId {
     prefs.setString('device', id);
   }
   return id;
+}
+
+/// Identidad visual estable del participante. El device_id solo sirve para
+/// operaciones técnicas; nunca debe decidir el lado de un mensaje histórico.
+bool isMineMessage(Map<String, dynamic> message) {
+  final currentUserId = sb.auth.currentUser?.id;
+  final senderUserId = message['sender_user_id']?.toString();
+  if (currentUserId != null && senderUserId != null && senderUserId.isNotEmpty) {
+    return senderUserId == currentUserId;
+  }
+  final ownName = myName.trim().toLowerCase();
+  final senderName = (message['sender_name'] ?? message['sender'] ?? '')
+      .toString().trim().toLowerCase();
+  if (ownName.isNotEmpty && senderName.isNotEmpty && ownName == senderName) {
+    return true;
+  }
+  return message['sender_id'] == deviceId ||
+      message['sender_device_id'] == deviceId;
 }
 
 String p2(int n) => n.toString().padLeft(2, '0');
@@ -493,7 +512,7 @@ bool isImportantTopic(Map<String, dynamic> t) =>
 /// Nivel de aviso de un tema: 0 nada, 1 con "!", 2 con "!" parpadeando en rojo.
 (int, String) topicAlert(Map<String, dynamic> topic, List<Map<String, dynamic>> msgs) {
   final unheard =
-      msgs.where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String)).toList();
+      msgs.where((m) => !isMineMessage(m) && !isHeard(m['id'] as String)).toList();
   if (unheard.any((m) => m['important'] == true)) {
     return (2, '❗ Mensaje MUY IMPORTANTE sin escuchar');
   }
@@ -821,48 +840,132 @@ Future<void> _removeLocal(List<Map<String, dynamic>> list) async {
 final _dlQueue = <Map<String, dynamic>>[];
 final _dlQueued = <String>{};
 bool _dlRunning = false;
+const _audioDownloadRetryKey = 'audiochat_audio_download_retry_v1';
+const int _maxAudioDownloadAttempts = 6;
 
-/// Descarga el audio al móvil (como WhatsApp), de uno en uno.
+Future<Map<String, dynamic>> _audioDownloadRetryState() async {
+  final raw = prefs.getString(_audioDownloadRetryKey);
+  if (raw == null || raw.isEmpty) return <String, dynamic>{};
+  try { return Map<String, dynamic>.from(jsonDecode(raw) as Map); }
+  catch (_) { return <String, dynamic>{}; }
+}
+
+Future<bool> _audioDownloadRetryAllowed(String id) async {
+  final state = await _audioDownloadRetryState();
+  final entry = state[id];
+  if (entry is! Map) return true;
+  final attempts = (entry['attempts'] as num?)?.toInt() ?? 0;
+  final nextAt = (entry['nextAt'] as num?)?.toInt() ?? 0;
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (attempts >= _maxAudioDownloadAttempts) {
+    if (now < nextAt) return false;
+    state[id] = <String, dynamic>{'attempts': 0, 'nextAt': 0};
+    await prefs.setString(_audioDownloadRetryKey, jsonEncode(state));
+    return true;
+  }
+  return now >= nextAt;
+}
+
+Future<void> _recordAudioDownloadFailure(String id) async {
+  final state = await _audioDownloadRetryState();
+  final old = state[id] is Map
+      ? Map<String, dynamic>.from(state[id] as Map)
+      : <String, dynamic>{};
+  final attempts = ((old['attempts'] as num?)?.toInt() ?? 0) + 1;
+  const delaysMinutes = <int>[1, 5, 20, 60, 360, 1440];
+  final delayIndex = (attempts - 1).clamp(0, delaysMinutes.length - 1).toInt();
+  old['attempts'] = attempts;
+  old['nextAt'] = DateTime.now().millisecondsSinceEpoch +
+      delaysMinutes[delayIndex] * 60000;
+  state[id] = old;
+  if (state.length > 1000) {
+    final ordered = state.entries.toList()
+      ..sort((a, b) => ((a.value as Map)['nextAt'] as num? ?? 0)
+          .compareTo((b.value as Map)['nextAt'] as num? ?? 0));
+    for (final entry in ordered.take(state.length - 1000)) {
+      state.remove(entry.key);
+    }
+  }
+  await prefs.setString(_audioDownloadRetryKey, jsonEncode(state));
+}
+
+Future<void> _clearAudioDownloadFailure(String id) async {
+  final state = await _audioDownloadRetryState();
+  if (state.remove(id) != null) {
+    await prefs.setString(_audioDownloadRetryKey, jsonEncode(state));
+  }
+}
+
+/// Descarga el audio al móvil (como WhatsApp), de uno en uno y sin
+/// repetir una descarga que ya terminó o reintentar continuamente un fallo.
 void enqueueDownload(Map<String, dynamic> m) {
   final id = m['id'] as String;
   if (m['kind'] != 'audio' || m['audio_url'] == null) return;
   if (localIds.contains(id) || _dlQueued.contains(id)) return;
   _dlQueued.add(id);
   _dlQueue.add(m);
-  _pumpDownloads();
+  unawaited(_pumpDownloads());
 }
 
 Future<void> _pumpDownloads() async {
   if (_dlRunning) return;
   _dlRunning = true;
-  while (_dlQueue.isNotEmpty) {
-    final m = _dlQueue.removeAt(0);
-    final id = m['id'] as String;
-    try {
-      await _download(id, m['audio_url'] as String);
-    } catch (_) {}
-    _dlQueued.remove(id);
+  try {
+    while (_dlQueue.isNotEmpty) {
+      final m = _dlQueue.removeAt(0);
+      final id = m['id'] as String;
+      try {
+        final dst = await localFile(id);
+        if (await dst.exists() && await dst.length() > 0) {
+          localIds.add(id);
+          localTick.value++;
+          await _clearAudioDownloadFailure(id);
+          continue;
+        }
+        if (!await _audioDownloadRetryAllowed(id)) continue;
+        await _download(id, m['audio_url'] as String);
+        await _clearAudioDownloadFailure(id);
+      } catch (_) {
+        try { await _recordAudioDownloadFailure(id); } catch (_) {}
+      } finally {
+        _dlQueued.remove(id);
+      }
+    }
+  } finally {
+    _dlRunning = false;
+    if (_dlQueue.isNotEmpty) unawaited(_pumpDownloads());
   }
-  _dlRunning = false;
 }
 
 Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
+  if (await dst.exists()) {
+    if (await dst.length() > 0) {
+      localIds.add(id);
+      return;
+    }
+    // Solo se retira un archivo vacío/incompleto; nunca una copia descargada.
+    await dst.delete();
+  }
   final part = File('${dst.path}.part');
   final client = HttpClient();
   try {
     final req = await client.getUrl(Uri.parse(url));
-    final res = await req.close();
+    final res = await req.close().timeout(const Duration(seconds: 60));
     if (res.statusCode != 200) {
       await res.drain();
       throw HttpException('HTTP ${res.statusCode}');
     }
     await res.pipe(part.openWrite());
+    if (await part.length() <= 0) throw const HttpException('Audio vacío');
     await part.rename(dst.path);
     localIds.add(id);
     localTick.value++;
   } finally {
-    client.close();
+    client.close(force: true);
+    if (await part.exists()) {
+      try { await part.delete(); } catch (_) {}
+    }
   }
 }
 
@@ -1117,6 +1220,8 @@ Map<String, dynamic> _outboxAsMessage(Map<String, dynamic> o, {required bool pen
       'topic_id': o['topicId'],
       'sender_id': deviceId,
       'sender_name': o['senderName'],
+      if (sb.auth.currentUser?.id != null)
+        'sender_user_id': sb.auth.currentUser!.id,
       'kind': o['kind'],
       'body': o['body'],
       'audio_url': o['audioUrl'],
@@ -1299,6 +1404,8 @@ Future<void> _insertOutbox(Map<String, dynamic> it) async {
     'topic_id': it['topicId'],
     'sender_id': deviceId,
     'sender_name': it['senderName'],
+    if (sb.auth.currentUser?.id != null)
+      'sender_user_id': sb.auth.currentUser!.id,
     'kind': it['kind'],
     'body': it['body'],
     'audio_url': it['audioUrl'],
@@ -2461,7 +2568,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           !seen.contains(m['id']) &&
           !_wasNotifiedByPush(m['id'].toString()))) {
         if ((!_firebaseReady || _appInForeground) &&
-            m['sender_id'] != deviceId &&
+            !isMineMessage(m) &&
             m['topic_id'] != openTopicId &&
             m['important'] != true &&
             !topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))) {
@@ -2498,7 +2605,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final isSpecial = m['important'] == true ||
             (topicRows.isNotEmpty && isImportantTopic(topicRows.first));
         if (isSpecial &&
-            m['sender_id'] != deviceId &&
+            !isMineMessage(m) &&
             !_impSeen.contains(mid) &&
             !_wasNotifiedByPush(mid)) {
           _impSeen.add(mid);
@@ -2538,7 +2645,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       for (final topic in topics) {
         if (!mounted) break;
         try {
-          final result = await mediaService.list(room, deviceId, '${topic['id']}');
+          final result = await mediaService.list(room, deviceId, '${topic['id']}', senderName: myName);
           mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
           mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
           final events = ((result['events'] as List?) ?? const [])
@@ -2791,12 +2898,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final id = t['id'] as String;
                 final msgs = messages.where((m) => m['topic_id'] == id).toList();
                 final unread = msgs
-                    .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+                    .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
                     .length;
                 final last = msgs.isEmpty ? null : msgs.last;
                 final preview = last == null
                     ? 'Sin mensajes todavía'
-                    : '${last['sender_id'] == deviceId ? 'Tú' : last['sender_name']}: '
+                    : '${isMineMessage(last) ? 'Tú' : last['sender_name']}: '
                         '${last['kind'] == 'audio' ? '🎤 Audio' : last['body'] ?? ''}';
                 final (level, alertText) = topicAlert(t, msgs);
                 final avatar = CircleAvatar(
@@ -2979,7 +3086,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            '$when · los audios se borran del servidor a los ${widget.retention} días',
+            '$when · texto y audios caducan a los ${widget.retention} días. Se protege el 40 % más reciente; al 90 % se elimina aproximadamente la mitad de los datos antiguos. Las copias locales de audio se conservan.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -3020,7 +3127,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Limpieza automática al 90 % · solo se eliminan copias de la nube; las del móvil se conservan.',
+                    'A los 20 días se limpian los archivos antiguos y, al llegar al 90 %, se elimina aproximadamente la mitad de los más antiguos. Se reserva como mínimo el 20 % de la nube y solo se borran archivos confirmados en los dos móviles. Las copias locales nunca se eliminan.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
@@ -4000,7 +4107,7 @@ String quoteText(Map<String, dynamic> m) {
       // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
       markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
       // Avisa al otro de que has visto sus mensajes (y leído sus textos)
-      final theirs = s.where((m) => m['sender_id'] != deviceId);
+      final theirs = s.where((m) => !isMineMessage(m));
       addReceipts(
           theirs.where((m) => m.containsKey('seen_at') && m['seen_at'] == null)
               .map((m) => m['id'] as String),
@@ -4036,7 +4143,7 @@ String quoteText(Map<String, dynamic> m) {
       // Dar prioridad a los archivos que el usuario dejó pendientes: se
       // reintentan antes de continuar con la sincronización de la galería.
       await mediaService.flushPendingUploads();
-      final result = await mediaService.list(room, deviceId, topicId);
+      final result = await mediaService.list(room, deviceId, topicId, senderName: myName);
       mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
       mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
       final rows = ((result['items'] as List?) ?? const [])
@@ -4322,6 +4429,8 @@ String quoteText(Map<String, dynamic> m) {
         'topic_id': topicId,
         'sender_id': deviceId,
         'sender_name': myName,
+        if (sb.auth.currentUser?.id != null)
+          'sender_user_id': sb.auth.currentUser!.id,
         'alert_type': 'buzz',
       });
       if (result.status < 200 || result.status >= 300) {
@@ -4390,7 +4499,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            m['sender_id'] != deviceId)
+            !isMineMessage(m))
         .map((m) => m['id'] as String)
         .toList();
     if (ids.isEmpty) return;
@@ -4522,7 +4631,7 @@ String quoteText(Map<String, dynamic> m) {
     final matches = msgs.where((m) => selected.contains(m['id']));
     if (matches.isEmpty) return;
     final message = matches.first;
-    if (message['sender_id'] != deviceId || message['kind'] != 'text') {
+    if (!isMineMessage(message) || message['kind'] != 'text') {
       snack(context, 'Solo puedes editar tus propios mensajes de texto');
       return;
     }
@@ -4588,7 +4697,7 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _toggleImportant() async {
     final mine = msgs
-        .where((m) => selected.contains(m['id']) && m['sender_id'] == deviceId)
+        .where((m) => selected.contains(m['id']) && isMineMessage(m))
         .toList();
     if (mine.isEmpty) {
       snack(context, 'Solo puedes marcar como importantes tus propios mensajes');
@@ -4633,7 +4742,7 @@ String quoteText(Map<String, dynamic> m) {
   }
 
   int _firstUnheardIndex() => msgs.indexWhere(
-      (m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String));
+      (m) => !isMineMessage(m) && !isHeard(m['id'] as String));
 
   /// Va al audio más antiguo que no has escuchado, para seguir desde ahí.
   Future<void> _goFirstUnheard() async {
@@ -4711,7 +4820,7 @@ String quoteText(Map<String, dynamic> m) {
                     }),
                     title: Text(
                       '🎤 ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)} · '
-                      '${m['sender_id'] == deviceId ? 'Tú' : m['sender_name']}',
+                      '${isMineMessage(m) ? 'Tú' : m['sender_name']}',
                     ),
                     subtitle: Text(() {
                       final t = DateTime.parse(m['created_at'] as String).toLocal();
@@ -4923,7 +5032,7 @@ String quoteText(Map<String, dynamic> m) {
   /// Franja "Respondiendo a…" encima de la caja de escribir.
   Widget _replyStrip() {
     final r = replyTo!;
-    final who = r['sender_id'] == deviceId ? 'Tú' : '${r['sender_name']}';
+    final who = isMineMessage(r) ? 'Tú' : '${r['sender_name']}';
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
@@ -5135,7 +5244,7 @@ String quoteText(Map<String, dynamic> m) {
     final all = [...view, ...extra, ...mediaRows]
       ..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
     final unheardList = msgs
-        .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+        .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
         .toList();
     final unheardCount = unheardList.length;
     final anyImpUnheard = unheardList.any((m) => m['important'] == true);
@@ -5143,7 +5252,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            m['sender_id'] != deviceId)
+            !isMineMessage(m))
         .map((m) => m['id'] as String)
         .toList();
     return PopScope(
@@ -5300,11 +5409,11 @@ String quoteText(Map<String, dynamic> m) {
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
-                                      ? (mediaReply['sender_device_id'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                      ? (isMineMessage(mediaReply) ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
                                           quoteText({...mediaReply, '_media': true}))
                                       : (orig == null
                                           ? ('', 'Mensaje eliminado')
-                                          : (orig['sender_id'] == deviceId
+                                          : (isMineMessage(orig)
                                               ? 'Tú'
                                               : '${orig['sender_name']}',
                                               quoteText(orig))),
@@ -5497,7 +5606,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   @override
   Widget build(BuildContext context) {
     final m = widget.message;
-    final mine = m['sender_id'] == deviceId;
+    final mine = isMineMessage(m);
     final photo = m['kind'] == 'photo';
     final document = m['kind'] == 'document';
     final url = m['signed_url'] as String?;
@@ -5536,7 +5645,7 @@ class _MediaBubbleState extends State<MediaBubble> {
             children: [
               if (!mine) Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 5),
-                child: Text('${m['sender_name'] ?? 'Amigo'}',
+                child: Text('${m['sender_name'] ?? m['sender'] ?? 'Amigo'}',
                   style: const TextStyle(fontSize: 11, color: kAccent, fontWeight: FontWeight.bold)),
               ),
               if (document)
@@ -5654,7 +5763,7 @@ class _BubbleState extends State<Bubble> {
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
-  bool get mine => widget.m['sender_id'] == deviceId;
+  bool get mine => isMineMessage(widget.m);
 
   void _tick() {
     if (mounted) setState(() {});
