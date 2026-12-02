@@ -33,8 +33,6 @@ const _releasesApi =
 final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _defaultRetention = 20; // días que un audio está en el servidor
-// Sala privada existente de los dos participantes; no se crea una sala nueva.
-const _fixedRoomCode = 'pinga';
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
 // Motor Whisper local: Tiny va incluido en el APK y se copia al almacenamiento privado al iniciar.
@@ -143,7 +141,6 @@ BoxDecoration chatBgDecoration(String topicId) {
 late final SharedPreferences prefs;
 final notifier = FlutterLocalNotificationsPlugin();
 const _notificationSettingsChannel = MethodChannel('audiochat/notification_settings');
-const _deviceIdentityChannel = MethodChannel('audiochat/device_identity');
 const _notificationToneChannels = <String, (String, String)>{
   'normal': ('mensajes', 'Mensajes normales'), 'buzz': ('audiochat_buzzer_v4', 'Zumbador'),
   'topic_important': ('audiochat_topic_important_v4', 'Importante'), 'important': ('audiochat_important_v4', 'MUY IMPORTANTE'),
@@ -168,20 +165,6 @@ bool _wasNotifiedByPush(String id) =>
 SupabaseClient get sb => Supabase.instance.client;
 String get room => prefs.getString('room') ?? '';
 String get myName => prefs.getString('name') ?? '';
-
-bool isMineMessage(Map<String, dynamic> message) {
-  final userId = sb.auth.currentUser?.id;
-  final senderUserId = message['sender_user_id']?.toString();
-  return (userId != null && senderUserId == userId) ||
-      message['sender_id'] == deviceId;
-}
-
-bool isMineRequest(Map<String, dynamic> request) {
-  final userId = sb.auth.currentUser?.id;
-  final requesterUserId = request['requester_user_id']?.toString();
-  return (userId != null && requesterUserId == userId) ||
-      request['requester_id'] == deviceId;
-}
 
 @pragma('vm:entry-point')
 Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -326,7 +309,6 @@ Future<void> _registerDeviceToken(String token) async {
       body: {
         'room': room,
         'device_id': deviceId,
-        'participant_name': myName,
         'token': token,
         'platform': 'android',
       },
@@ -511,7 +493,7 @@ bool isImportantTopic(Map<String, dynamic> t) =>
 /// Nivel de aviso de un tema: 0 nada, 1 con "!", 2 con "!" parpadeando en rojo.
 (int, String) topicAlert(Map<String, dynamic> topic, List<Map<String, dynamic>> msgs) {
   final unheard =
-      msgs.where((m) => !isMineMessage(m) && !isHeard(m['id'] as String)).toList();
+      msgs.where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String)).toList();
   if (unheard.any((m) => m['important'] == true)) {
     return (2, '❗ Mensaje MUY IMPORTANTE sin escuchar');
   }
@@ -661,7 +643,7 @@ List<String> _idList(dynamic v) => ((v as List?) ?? const []).cast<String>();
 /// Audios que yo he pedido y aún no han sido subidos.
 Set<String> waitingIds() => {
       for (final r in requestsNotifier.value)
-        if (isMineRequest(r) &&
+        if (r['requester_id'] == deviceId &&
             (r['status'] == 'pending' || r['status'] == 'accepted'))
           ..._idList(r['message_ids']),
     };
@@ -669,7 +651,7 @@ Set<String> waitingIds() => {
 /// Audios que pedí y el otro ya no tenía.
 Set<String> unavailableIds() => {
       for (final r in requestsNotifier.value)
-        if (isMineRequest(r) && r['status'] == 'done')
+        if (r['requester_id'] == deviceId && r['status'] == 'done')
           ..._idList(r['unavailable_ids']),
     };
 
@@ -817,265 +799,6 @@ Future<void> loadLocalIds() async {
   localTick.value++;
 }
 
-/// Copia local del historial para que la limpieza remota no haga desaparecer
-/// mensajes de este móvil. La desinstalación elimina esta copia privada; al
-/// reinstalar se reconstruye todo lo que aún siga en la nube.
-final Map<String, Map<String, dynamic>> _cachedRoomMessages = {};
-String? _cachedRoomCode;
-bool _freshInstallForRestore = false;
-bool _restoreMessagesCapped = false;
-bool _initialMessageCacheSaved = false;
-bool _restoreMediaCapped = false;
-DateTime? _messageRestoreCutoff;
-DateTime? _mediaRestoreCutoff;
-Set<String> _restoredMediaIds = <String>{};
-final ValueNotifier<Map<String, int>> _messageRestoreProgress =
-    ValueNotifier<Map<String, int>>({'done': 0, 'total': 0, 'failed': 0});
-final Set<String> _initialRestoreAudioPending = <String>{};
-
-Future<void> _completeInitialMessageRestoreIfReady() async {
-  if (!_restoreMessagesCapped || !_initialMessageCacheSaved ||
-      _initialRestoreAudioPending.isNotEmpty) return;
-  if ((_messageRestoreProgress.value['failed'] ?? 0) > 0) return;
-  _restoreMessagesCapped = false;
-  await prefs.setBool('cloud_messages_restore_done_$room', true);
-}
-
-void _markInitialRestoreAudio(String id, bool success) {
-  if (!_initialRestoreAudioPending.remove(id)) return;
-  final current = _messageRestoreProgress.value;
-  _messageRestoreProgress.value = {
-    'done': (current['done'] ?? 0) + 1,
-    'total': current['total'] ?? 0,
-    'failed': (current['failed'] ?? 0) + (success ? 0 : 1),
-  };
-  if (success) unawaited(_completeInitialMessageRestoreIfReady());
-}
-
-List<Map<String, dynamic>> _latestRestoreMessagesPerKind(
-  List<Map<String, dynamic>> rows,
-) {
-  final groups = <String, List<Map<String, dynamic>>>{};
-  for (final row in rows) {
-    final kind = '${row['kind'] ?? 'unknown'}';
-    final id = row['id']?.toString() ?? '';
-    if (kind == 'text' &&
-        row['body'] == null &&
-        _cachedRoomMessages[id]?['body'] == null) {
-      continue;
-    }
-    if (kind == 'audio' &&
-        row['audio_url'] == null &&
-        !localIds.contains(id)) {
-      continue;
-    }
-    groups.putIfAbsent(kind, () => <Map<String, dynamic>>[]).add(row);
-  }
-  final selected = <Map<String, dynamic>>[];
-  for (final entry in groups.entries) {
-    final group = entry.value;
-    group.sort((a, b) => DateTime.parse('${b['created_at']}')
-        .compareTo(DateTime.parse('${a['created_at']}')));
-    if (entry.key == 'text') {
-      selected.addAll(group.take((group.length * 0.40).ceil()));
-      continue;
-    }
-    final fraction = entry.key == 'audio' ? 0.40 : 0.20;
-    int bytesOf(Map<String, dynamic> row) {
-      final raw = row['size_bytes'];
-      final parsed = raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}') ?? 0;
-      return parsed > 0 ? parsed : (entry.key == 'audio' ? audioBytes(row) : 0);
-    }
-    final totalBytes = group.fold<int>(0, (sum, row) => sum + bytesOf(row));
-    final targetBytes = (totalBytes * fraction).ceil();
-    var accumulated = 0;
-    final chosen = <Map<String, dynamic>>[];
-    for (final row in group) {
-      if (accumulated >= targetBytes && chosen.isNotEmpty) break;
-      chosen.add(row);
-      accumulated += bytesOf(row);
-    }
-    selected.addAll(chosen);
-  }
-  return selected;
-}
-
-List<Map<String, dynamic>> _latestTwentyPercentPerKind(
-  List<Map<String, dynamic>> rows,
-) {
-  final groups = <String, List<Map<String, dynamic>>>{};
-  for (final row in rows) {
-    final kind = '${row['kind'] ?? 'unknown'}';
-    groups.putIfAbsent(kind, () => <Map<String, dynamic>>[]).add(row);
-  }
-  final selected = <Map<String, dynamic>>[];
-  for (final group in groups.values) {
-    group.sort((a, b) => DateTime.parse('${b['created_at']}')
-        .compareTo(DateTime.parse('${a['created_at']}')));
-    int bytesOf(Map<String, dynamic> row) {
-      final raw = row['size_bytes'];
-      return raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}') ?? 0;
-    }
-    final totalBytes = group.fold<int>(0, (sum, row) => sum + bytesOf(row));
-    final targetBytes = (totalBytes * 0.20).ceil();
-    var accumulated = 0;
-    final chosen = <Map<String, dynamic>>[];
-    for (final row in group) {
-      if (accumulated >= targetBytes && chosen.isNotEmpty) break;
-      chosen.add(row);
-      accumulated += bytesOf(row);
-    }
-    selected.addAll(chosen);
-  }
-  return selected;
-}
-
-Future<File> _messageCacheFile(String roomCode) async {
-  final base = await getApplicationDocumentsDirectory();
-  final key = base64Url.encode(utf8.encode(roomCode));
-  return File('${base.path}/audiochat_messages_$key.json');
-}
-
-Future<void> loadMessageCache(String roomCode) async {
-  _cachedRoomCode = roomCode;
-  _cachedRoomMessages.clear();
-  _restoreMessagesCapped = _freshInstallForRestore && prefs.getBool('cloud_messages_restore_done_$roomCode') != true;
-  _restoreMediaCapped = _freshInstallForRestore && prefs.getBool('cloud_media_restore_done_$roomCode') != true;
-  final messageCutoff = prefs.getString('cloud_messages_restore_cutoff_$roomCode');
-  final mediaCutoff = prefs.getString('cloud_media_restore_cutoff_$roomCode');
-  _messageRestoreCutoff = messageCutoff == null ? null : DateTime.tryParse(messageCutoff);
-  _mediaRestoreCutoff = mediaCutoff == null ? null : DateTime.tryParse(mediaCutoff);
-  _restoredMediaIds = (prefs.getStringList('cloud_media_restore_ids_$roomCode') ?? <String>[]).toSet();
-  if (_restoreMessagesCapped && _messageRestoreCutoff == null) {
-    _messageRestoreCutoff = DateTime.now().toUtc();
-    await prefs.setString('cloud_messages_restore_cutoff_$roomCode',
-        _messageRestoreCutoff!.toIso8601String());
-  }
-  if (_restoreMediaCapped && _mediaRestoreCutoff == null) {
-    _mediaRestoreCutoff = DateTime.now().toUtc();
-    await prefs.setString('cloud_media_restore_cutoff_$roomCode',
-        _mediaRestoreCutoff!.toIso8601String());
-  }
-  if (roomCode.isEmpty) return;
-  try {
-    final file = await _messageCacheFile(roomCode);
-    if (!await file.exists()) return;
-    final decoded = jsonDecode(await file.readAsString());
-    if (decoded is List) {
-      for (final item in decoded) {
-        if (item is Map && item['id'] != null) {
-          _cachedRoomMessages['${item['id']}'] = Map<String, dynamic>.from(item);
-        }
-      }
-    }
-  } catch (e) {
-    debugPrint('Audiochat: no se pudo leer la copia local del historial: $e');
-  }
-}
-
-List<Map<String, dynamic>> mergeMessageCache(List<Map<String, dynamic>> remote) {
-  final merged = <String, Map<String, dynamic>>{};
-  final restoreRows = _restoreMessagesCapped
-      ? _latestRestoreMessagesPerKind(remote)
-      : (_messageRestoreCutoff == null
-          ? remote
-          : remote.where((row) {
-              final id = '${row['id']}';
-              final created = DateTime.tryParse('${row['created_at']}');
-              return _cachedRoomMessages.containsKey(id) ||
-                  (created != null && !created.isBefore(_messageRestoreCutoff!));
-            }).toList());
-  for (final row in restoreRows) {
-    final id = '${row['id']}';
-    final cached = _cachedRoomMessages[id];
-    final source = row['remote_deleted_at'] != null && cached != null
-        ? <String, dynamic>{
-            ...row,
-            'body': cached['body'],
-            'heard_at': row['heard_at'] ?? cached['heard_at'],
-          }
-        : row;
-    final copy = Map<String, dynamic>.from(source)..remove('_local_cache_only');
-    merged[id] = copy;
-    _cachedRoomMessages[id] = copy;
-  }
-  for (final entry in _cachedRoomMessages.entries) {
-    merged.putIfAbsent(entry.key, () =>
-        Map<String, dynamic>.from(entry.value)..['_local_cache_only'] = true);
-  }
-  return sorted(merged.values.toList());
-}
-
-Future<bool> persistMessageCache(List<Map<String, dynamic>> rows) async {
-  if (room.isEmpty || _cachedRoomCode != room) return false;
-  try {
-    for (final row in rows) {
-      if (row['_local_cache_only'] == true) continue;
-      final copy = Map<String, dynamic>.from(row)..remove('_local_cache_only');
-      _cachedRoomMessages['${row['id']}'] = copy;
-    }
-    final file = await _messageCacheFile(room);
-    final temp = File('${file.path}.tmp');
-    await temp.writeAsString(jsonEncode(_cachedRoomMessages.values.toList()), flush: true);
-    if (await file.exists()) await file.delete();
-    await temp.rename(file.path);
-    return true;
-  } catch (e) {
-    debugPrint('Audiochat: no se pudo guardar la copia local del historial: $e');
-    return false;
-  }
-}
-
-Future<void> removeCachedMessages(Iterable<String> ids) async {
-  for (final id in ids) {
-    _cachedRoomMessages.remove(id);
-  }
-  if (_cachedRoomCode == room) {
-    try {
-      final file = await _messageCacheFile(room);
-      final temp = File('${file.path}.tmp');
-      await temp.writeAsString(jsonEncode(_cachedRoomMessages.values.toList()), flush: true);
-      if (await file.exists()) await file.delete();
-      await temp.rename(file.path);
-    } catch (_) {}
-  }
-}
-
-/// Confirma al servidor que este dispositivo ya conserva el mensaje. La
-/// limpieza remota exige confirmación de los dos móviles antes de borrar.
-Future<void> ackDownloadedMessages(Iterable<Map<String, dynamic>> rows) async {
-  final ready = <Map<String, dynamic>>[];
-  for (final row in rows) {
-    final id = row['id']?.toString() ?? '';
-    if (id.isEmpty) continue;
-    if (row['kind'] == 'text') {
-      final cached = _cachedRoomMessages[id];
-      if (cached != null && cached['body'] != null) {
-        ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
-      }
-    } else if (row['kind'] == 'audio' && localIds.contains(id)) {
-      try {
-        final file = await localFile(id);
-        if (await file.exists()) {
-          final length = await file.length();
-          final expected = (row['size_bytes'] as num?)?.toInt() ?? 0;
-          if (length > 0 && (expected <= 0 || length == expected)) {
-            ready.add({'message_id': id, 'room': room, 'device_id': deviceId});
-          }
-        }
-      } catch (_) {}
-    }
-  }
-  if (ready.isEmpty) return;
-  try {
-    await sb.from('message_download_acks').upsert(
-      ready, onConflict: 'message_id,device_id',
-    );
-  } catch (e) {
-    debugPrint('Audiochat: confirmación de descarga pendiente: $e');
-  }
-}
-
 Future<void> saveLocalCopy(String id, File src) async {
   final dst = await localFile(id);
   await src.copy(dst.path);
@@ -1093,22 +816,6 @@ Future<void> _removeLocal(List<Map<String, dynamic>> list) async {
     localIds.remove(id);
   }
   localTick.value++;
-}
-
-String _audioStoragePath(String value) {
-  final uri = Uri.tryParse(value);
-  if (uri != null) {
-    final marker = '/audios/';
-    final index = uri.path.indexOf(marker);
-    if (index >= 0) return Uri.decodeComponent(uri.path.substring(index + marker.length));
-  }
-  return value;
-}
-
-Future<String> _signedAudioUrl(String value) async {
-  final path = _audioStoragePath(value);
-  final signed = await sb.storage.from('audios').createSignedUrl(path, 3600);
-  return signed;
 }
 
 final _dlQueue = <Map<String, dynamic>>[];
@@ -1132,51 +839,37 @@ Future<void> _pumpDownloads() async {
     final m = _dlQueue.removeAt(0);
     final id = m['id'] as String;
     try {
-      await _download(
-        id, m['audio_url'] as String,
-        expectedBytes: (m['size_bytes'] as num?)?.toInt(),
-      );
+      await _download(id, m['audio_url'] as String);
     } catch (_) {}
     _dlQueued.remove(id);
   }
   _dlRunning = false;
 }
 
-Future<void> _download(String id, String url, {int? expectedBytes}) async {
+Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
   final part = File('${dst.path}.part');
   final client = HttpClient();
-  var success = false;
   try {
-    final signedUrl = await _signedAudioUrl(url);
-    final req = await client.getUrl(Uri.parse(signedUrl));
+    final req = await client.getUrl(Uri.parse(url));
     final res = await req.close();
     if (res.statusCode != 200) {
       await res.drain();
       throw HttpException('HTTP ${res.statusCode}');
     }
     await res.pipe(part.openWrite());
-    final downloadedLength = await part.length();
-    if (downloadedLength <= 0) throw const HttpException('El audio descargado está vacío');
-    if (expectedBytes != null && expectedBytes > 0 && downloadedLength != expectedBytes) {
-      throw HttpException('El audio descargado está incompleto; no se confirma la copia.');
-    }
     await part.rename(dst.path);
     localIds.add(id);
     localTick.value++;
-    await ackDownloadedMessages([{'id': id, 'kind': 'audio'}]);
-    success = true;
   } finally {
     client.close();
-    _markInitialRestoreAudio(id, success);
   }
 }
 
 Future<bool> _urlAlive(String url) async {
   final client = HttpClient();
   try {
-    final signedUrl = await _signedAudioUrl(url);
-    final req = await client.headUrl(Uri.parse(signedUrl));
+    final req = await client.headUrl(Uri.parse(url));
     final res = await req.close();
     await res.drain();
     return res.statusCode == 200;
@@ -1723,35 +1416,20 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
       context: context,
       builder: (c) => AlertDialog(
         title: Text('Nueva versión v$latest'),
-        content: Text('Tienes la v$_buildNumber. Audiochat descargará la '
-            'actualización y abrirá el instalador de Android. No necesitas '
-            'desinstalar la versión actual.'),
+        content: Text('Tienes la v$_buildNumber. Se descargará el APK y '
+            'solo tendrás que abrirlo para instalar.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Ahora no')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Descargar e instalar')),
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Ahora no')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Descargar')),
         ],
       ),
     );
     if (ok == true) {
-      if (!context.mounted) return;
-      try {
-        final downloadId = await const MethodChannel('audiochat/app_update')
-            .invokeMethod<int>('enqueueApkDownload', {
-          'url': url,
-          'version': latest,
-        });
-        if (downloadId == null || downloadId <= 0) {
-          throw Exception('Android no pudo iniciar la descarga.');
-        }
-        if (context.mounted) {
-          snack(context,
-              'Descarga de Audiochat v$latest iniciada. Continuará aunque cierres la aplicación. Consulta la notificación de Android para ver el progreso y abrir el instalador al terminar.');
-        }
-      } catch (e) {
-        if (context.mounted) {
-          snack(context, 'No se pudo iniciar la descarga en segundo plano: $e');
-        }
-      }
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
     }
   } catch (e) {
     if (context.mounted && !silent) snack(context, 'Error al buscar actualización: $e');
@@ -1760,8 +1438,8 @@ Future<void> checkUpdate(BuildContext context, {bool silent = false}) async {
 
 // ───────────────────────── Importar copia de seguridad ─────────────────────────
 
-/// Elige un .zip y restaura los archivos y estados locales.
-/// La identidad del dispositivo nunca se importa: la cuenta Auth recupera su puesto.
+/// Elige un .zip de copia de seguridad y restaura audios, no escuchados,
+/// código, nombre e identidad. Devuelve true si se restauró.
 Future<bool> importBackup() async {
   final picked = await openFile();
   if (picked == null) return false;
@@ -1780,11 +1458,13 @@ Future<bool> importBackup() async {
     final j = jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
     final r = j['room'] as String?;
     final n = j['name'] as String?;
-    if (r != _fixedRoomCode || n == null) {
-      throw Exception('La copia no pertenece a esta sala o está incompleta');
+    final d = j['device'] as String?;
+    if (r == null || n == null || d == null) {
+      throw Exception('La copia está incompleta');
     }
-    await prefs.setString('room', _fixedRoomCode);
+    await prefs.setString('room', r);
     await prefs.setString('name', n);
+    await prefs.setString('device', d); // así tus mensajes siguen siendo tuyos
     markHeard(((j['heard'] as List?) ?? []).cast<String>());
     final dst = await audioDir();
     final audios = Directory('${outDir.path}/audios');
@@ -1808,21 +1488,11 @@ Future<bool> importBackup() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Whisper Tiny se prepara bajo demanda al pulsar «Transcribir».
-  // No se carga el modelo de 75 MB durante el arranque de la aplicación.
+  // Extrae el modelo incluido en el APK en segundo plano; no requiere Internet.
+  unawaited(_ensureWhisperTinyModel().catchError((Object e) {
+    debugPrint('Audiochat: no se pudo preparar Whisper Tiny incluido: $e');
+  }));
   prefs = await SharedPreferences.getInstance();
-  _freshInstallForRestore = !prefs.containsKey('device');
-  // ANDROID_ID permanece estable tras desinstalar y reinstalar la app. En
-  // instalaciones ya existentes se conserva el identificador actual.
-  if (!prefs.containsKey('device')) {
-    try {
-      final stableId = await _deviceIdentityChannel.invokeMethod<String>('getStableDeviceId');
-      if (stableId != null && stableId.isNotEmpty) await prefs.setString('device', stableId);
-    } catch (e) {
-      debugPrint('Audiochat: identidad estable Android no disponible: $e');
-    }
-  }
-  await loadMessageCache(room);
   final savedUpdateVersion = prefs.getInt('available_update_version');
   if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
     _availableUpdateVersion.value = savedUpdateVersion;
@@ -1833,6 +1503,7 @@ Future<void> main() async {
   // Un proceso nuevo significa que la app se cerró por completo: no restaurar
   // el último tema ni reanudar automáticamente el audio de la sesión anterior.
   await _clearSavedPlayback();
+  await notifier.cancel(_playerNotificationId);
   // Persistencia global: sigue registrando la posición mientras la app permanece viva.
   _sharedPositionSubscription ??= _sharedChatAudioPlayer.onPositionChanged.listen((position) {
     unawaited(_saveSharedPlaybackPosition(position: position));
@@ -1891,13 +1562,6 @@ Future<void> main() async {
       }
     },
   );
-  // Cancelar el aviso anterior solo después de inicializar el plugin.
-  // Un fallo de notificaciones no debe impedir que Audiochat llegue a su pantalla.
-  try {
-    await notifier.cancel(_playerNotificationId);
-  } catch (e) {
-    debugPrint('Audiochat: no se pudo limpiar la notificación anterior: $e');
-  }
   // Recupera también el toque de una notificación local que abrió la app en frío.
   final localLaunch = await notifier.getNotificationAppLaunchDetails();
   final localPayload = localLaunch?.notificationResponse?.payload?.trim();
@@ -1983,7 +1647,7 @@ class App extends StatefulWidget {
 }
 
 class _AppState extends State<App> with WidgetsBindingObserver {
-  bool get logged => room.isNotEmpty && myName.isNotEmpty && sb.auth.currentSession != null;
+  bool get logged => room.isNotEmpty && myName.isNotEmpty;
   void refresh() => setState(() {});
 
   @override
@@ -2134,87 +1798,27 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupScreenState extends State<SetupScreen> {
-  final emailC = TextEditingController();
-  final passwordC = TextEditingController();
+  final codeC = TextEditingController(text: room);
   final nameC = TextEditingController(text: myName);
-  bool creating = true;
-  bool busy = false;
   bool importing = false;
-  bool obscurePassword = true;
 
   Future<void> _enter() async {
-    final email = emailC.text.trim().toLowerCase();
-    final password = passwordC.text;
+    final code = codeC.text.trim().toLowerCase();
     final name = nameC.text.trim();
-    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-      snack(context, 'Introduce un correo electrónico válido');
+    if (code.length < 4 || name.isEmpty) {
+      snack(context, 'Pon un nombre y un código de al menos 4 caracteres');
       return;
     }
-    if (password.length < 8) {
-      snack(context, 'La contraseña debe tener al menos 8 caracteres');
-      return;
-    }
-    if (creating && name.isEmpty) {
-      snack(context, 'Elige el nombre que aparecerá en el chat');
-      return;
-    }
-    setState(() => busy = true);
-    try {
-      if (creating) {
-        final created = await sb.functions.invoke('create-account', body: {
-          'room': _fixedRoomCode,
-          'device_id': deviceId,
-          'email': email,
-          'password': password,
-          'participant_name': name,
-        });
-        if (created.status < 200 || created.status >= 300) {
-          if (created.status == 409) {
-            throw Exception('Ese correo ya tiene una cuenta. Cambia a «Iniciar sesión» para recuperar tu puesto.');
-          }
-          throw Exception('No se pudo crear la cuenta. Este móvil debe ser uno de los dos ya vinculados.');
-        }
-      }
-      final auth = await sb.auth.signInWithPassword(email: email, password: password);
-      if (auth.user == null || auth.session == null) {
-        throw Exception('No se pudo iniciar sesión. Comprueba el correo y la contraseña.');
-      }
-      final displayName = creating
-          ? name
-          : (auth.user!.userMetadata?['display_name']?.toString() ??
-              prefs.getString('name') ?? email.split('@').first);
-      final claim = await sb.functions.invoke('register-device', body: {
-        'room': _fixedRoomCode,
-        'device_id': deviceId,
-        'participant_name': displayName,
-        'action': 'claim',
-      });
-      if (claim.status < 200 || claim.status >= 300) {
-        await sb.auth.signOut();
-        throw Exception('Esta cuenta no corresponde a uno de los dos participantes autorizados.');
-      }
-      await sb.auth.updateUser(UserAttributes(data: {'display_name': displayName}));
-      await prefs.setString('room', _fixedRoomCode);
-      await prefs.setString('name', displayName);
-      await loadMessageCache(_fixedRoomCode);
-      unawaited(registerCurrentDeviceForPush());
-      widget.onDone();
-    } catch (e) {
-      if (mounted) snack(context, 'No se pudo acceder a Audiochat: ' + e.toString().replaceFirst('Exception: ', ''));
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
+    await prefs.setString('room', code);
+    await prefs.setString('name', name);
+    unawaited(registerCurrentDeviceForPush());
+    widget.onDone();
   }
 
   Future<void> _import() async {
     setState(() => importing = true);
     try {
-      if (await importBackup()) {
-        if (mounted) {
-          setState(() => nameC.text = prefs.getString('name') ?? myName);
-          snack(context, 'Copia importada. Ahora inicia sesión con el correo y la contraseña de tu cuenta para recuperar el acceso al chat.');
-        }
-      }
+      if (await importBackup()) widget.onDone();
     } catch (e) {
       if (mounted) snack(context, 'No se pudo importar: $e');
     } finally {
@@ -2223,109 +1827,57 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   @override
-  void dispose() {
-    emailC.dispose();
-    passwordC.dispose();
-    nameC.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.graphic_eq, size: 72),
-                  const SizedBox(height: 12),
-                  Text('Audiochat privado',
-                      style: Theme.of(context).textTheme.headlineSmall),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Solo pueden acceder las dos cuentas vinculadas a esta sala.',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 24),
-                  if (creating) ...[
-                    TextField(
-                      controller: nameC,
-                      textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(
-                        labelText: 'Tu nombre visible',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                  ],
-                  TextField(
-                    controller: emailC,
-                    keyboardType: TextInputType.emailAddress,
-                    autofillHints: const [AutofillHints.email],
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Correo electrónico',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: passwordC,
-                    obscureText: obscurePassword,
-                    autofillHints: [creating ? AutofillHints.newPassword : AutofillHints.password],
-                    decoration: InputDecoration(
-                      labelText: 'Contraseña',
-                      helperText: 'Mínimo 8 caracteres',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        onPressed: () => setState(() => obscurePassword = !obscurePassword),
-                        icon: Icon(obscurePassword ? Icons.visibility : Icons.visibility_off),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: busy ? null : _enter,
-                      child: busy
-                          ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                          : Text(creating ? 'Crear mi cuenta' : 'Iniciar sesión'),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: busy ? null : () => setState(() => creating = !creating),
-                    child: Text(creating
-                        ? 'Ya tengo una cuenta · Iniciar sesión'
-                        : 'Todavía no tengo cuenta · Crear cuenta'),
-                  ),
-                  const SizedBox(height: 8),
-                  if (importing)
-                    const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: CircularProgressIndicator(),
-                    )
-                  else
-                    TextButton.icon(
-                      onPressed: _import,
-                      icon: const Icon(Icons.upload_file),
-                      label: const Text('Importar copia de seguridad'),
-                    ),
-                ],
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.graphic_eq, size: 72),
+              const SizedBox(height: 12),
+              Text('Audios por temas',
+                  style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 28),
+              TextField(
+                controller: nameC,
+                decoration: const InputDecoration(
+                    labelText: 'Tu nombre', border: OutlineInputBorder()),
               ),
-            ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: codeC,
+                decoration: const InputDecoration(
+                  labelText: 'Código secreto (el mismo que tu amigo)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(onPressed: _enter, child: const Text('Entrar')),
+              ),
+              const SizedBox(height: 12),
+              if (importing)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: CircularProgressIndicator(),
+                )
+              else
+                TextButton.icon(
+                  onPressed: _import,
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('Importar copia de seguridad'),
+                ),
+            ],
           ),
         ),
       ),
     );
   }
 }
+
 
 class _MiniPlayerBar extends StatelessWidget {
   final List<Map<String, dynamic>> topics;
@@ -2457,11 +2009,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? cleanTimer;
   Timer? _mediaSyncTimer;
   bool _mediaSyncRunning = false;
-  bool _initialMediaRestoreStarted = false;
-  bool restoringCloud = false;
-  int restoreTotal = 0;
-  int restoreDone = 0;
-  int restoreFailed = 0;
   final _promptedReq = <String>{}; // peticiones ya mostradas en esta sesión
   final _fulfilling = <String>{};
   bool _reqBusy = false;
@@ -2623,7 +2170,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         for (final r in rows) {
           if (!mounted) return;
           final rid = r['id'] as String;
-          if (isMineRequest(r)) continue;
+          if (r['requester_id'] == deviceId) continue;
           if (r['status'] == 'pending' && !_promptedReq.contains(rid)) {
             _promptedReq.add(rid);
             if (await _askSend(r)) {
@@ -2647,7 +2194,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         for (final r in rows) {
           if (!mounted) return;
           final rid = r['id'] as String;
-          if (!isMineRequest(r) || seen.contains(rid)) continue;
+          if (r['requester_id'] != deviceId || seen.contains(rid)) continue;
           final st = r['status'];
           if (st != 'declined' && st != 'done') continue;
           seen.add(rid);
@@ -2796,47 +2343,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _onMessages(List<Map<String, dynamic>> raw) {
     if (!mounted) return;
-    final initialRestore = firstLoad && _restoreMessagesCapped;
-    final data = mergeMessageCache(raw);
-    if (initialRestore) {
-      final selected = data.where((m) =>
-          m['_local_cache_only'] != true &&
-          (m['kind'] == 'text' || m['kind'] == 'audio')).toList();
-      final audioRows = selected.where((m) =>
-          m['kind'] == 'audio' &&
-          (localIds.contains(m['id']) || m['audio_url'] != null)).toList();
-      final alreadyLocal = audioRows.where((m) => localIds.contains(m['id'])).length;
-      final restorableTexts = selected.where((m) =>
-          m['kind'] == 'text' && m['body'] != null).length;
-      _initialRestoreAudioPending
-        ..clear()
-        ..addAll(audioRows
-            .where((m) => !localIds.contains(m['id']))
-            .map((m) => m['id'].toString()));
-      _messageRestoreProgress.value = {
-        'done': restorableTexts + alreadyLocal,
-        'total': restorableTexts + audioRows.length,
-        'failed': 0,
-      };
-    }
-    unawaited(() async {
-      final cached = await persistMessageCache(data);
-      if (cached) {
-        if (_restoreMessagesCapped) _initialMessageCacheSaved = true;
-        await ackDownloadedMessages(_restoreMessagesCapped
-            ? _latestRestoreMessagesPerKind(raw) : raw);
-        if (_restoreMessagesCapped) {
-          await _completeInitialMessageRestoreIfReady();
-        }
-      }
-    }());
+    final data = sorted(raw);
     if (!firstLoad) {
       final newByTopic = <String, int>{};
       for (final m in data.where((m) =>
           !seen.contains(m['id']) &&
           !_wasNotifiedByPush(m['id'].toString()))) {
         if ((!_firebaseReady || _appInForeground) &&
-            !isMineMessage(m) &&
+            m['sender_id'] != deviceId &&
             m['topic_id'] != openTopicId &&
             m['important'] != true &&
             !topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))) {
@@ -2873,7 +2387,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final isSpecial = m['important'] == true ||
             (topicRows.isNotEmpty && isImportantTopic(topicRows.first));
         if (isSpecial &&
-            !isMineMessage(m) &&
+            m['sender_id'] != deviceId &&
             !_impSeen.contains(mid) &&
             !_wasNotifiedByPush(mid)) {
           _impSeen.add(mid);
@@ -2900,9 +2414,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (wasFirst) Future.microtask(_remindImportant);
     setState(() => messages = data);
     for (final m in data) {
-      if (m['kind'] == 'audio' && m['audio_url'] != null) {
-        enqueueDownload(m); // en una instalación nueva, solo el 40 % más reciente por volumen
-      }
+      enqueueDownload(m); // guarda el audio en el móvil
     }
     _maybeCleanup();
     _processRequests();
@@ -2910,115 +2422,62 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _syncAllMedia() async {
     if (_mediaSyncRunning || room.isEmpty || topics.isEmpty) return;
-    // Mostrar el progreso de restauración solo durante la restauración inicial
-    // de una instalación nueva. Un reinicio normal del proceso no es una
-    // reinstalación y no debe anunciar que reconstruye todos los archivos.
-    final isInitialRestore = _restoreMediaCapped;
-    _initialMediaRestoreStarted = true;
     _mediaSyncRunning = true;
-    if (isInitialRestore && mounted) {
-      setState(() {
-        restoringCloud = true;
-        restoreDone = 0;
-        restoreTotal = 0;
-        restoreFailed = 0;
-      });
-    }
     try {
-      final allItems = <Map<String, dynamic>>[];
-      final allEvents = <Map<String, dynamic>>[];
-      var inventorySucceeded = true;
-      final seenKey = 'media_events_seen_$room';
-      final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
-
-      // Primero se obtiene el inventario completo; después se descargan los
-      // archivos, para que la barra de progreso tenga un total real.
       for (final topic in topics) {
         if (!mounted) break;
         try {
           final result = await mediaService.list(room, deviceId, '${topic['id']}');
           mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
           mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
-          allItems.addAll(((result['items'] as List?) ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map)));
-          allEvents.addAll(((result['events'] as List?) ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map)));
-        } catch (e) {
-          inventorySucceeded = false;
-          debugPrint('Audiochat multimedia: inventario pendiente: $e');
-        }
-      }
-      final availableItems = allItems.where((item) =>
-          item['remote_deleted_at'] == null).toList();
-      final restoreItems = _restoreMediaCapped
-          ? _latestTwentyPercentPerKind(availableItems)
-          : (_mediaRestoreCutoff == null
-              ? availableItems
-              : availableItems.where((item) {
-                  final created = DateTime.tryParse('${item['created_at']}');
-                  return created != null && !created.isBefore(_mediaRestoreCutoff!);
-                }).toList());
-      if (isInitialRestore && mounted) {
-        setState(() => restoreTotal = restoreItems.length);
-      }
-      var allRestoreDownloadsSucceeded = true;
-      var failedRestoreDownloads = 0;
-      for (final item in restoreItems) {
-        try {
-          await mediaService.downloadAndAcknowledge(
-            item: item, room: room, deviceId: deviceId,
-          );
-          final local = await mediaService.localFile(
-            '${item['id']}', '${item['mime_type']}',
-          );
-          if (!await local.exists() || await local.length() <= 0) {
-            allRestoreDownloadsSucceeded = false;
-            failedRestoreDownloads++;
+          final events = ((result['events'] as List?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map));
+          final seenKey = 'media_events_seen_$room';
+          final seen = (prefs.getStringList(seenKey) ?? <String>[]).toSet();
+          for (final event in events) {
+            final eventId = '${event['id']}';
+            if (!seen.add(eventId)) continue;
+            if (event['event_type'] == 'storage_warning') {
+              toast('Aviso: el almacenamiento de fotos y vídeos se acerca al 90 %.');
+            } else if (event['event_type'] == 'cleanup_completed' ||
+                event['event_type'] == 'manual_cleanup_completed') {
+              toast('Limpieza multimedia realizada. Las copias del móvil siguen guardadas.');
+            } else if (event['event_type'] == 'uploads_paused') {
+              toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
+            }
+          }
+          await prefs.setStringList(seenKey, seen.toList().length > 200
+              ? seen.toList().sublist(seen.length - 200) : seen.toList());
+          final items = ((result['items'] as List?) ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map));
+          for (final item in items) {
+            try {
+              await mediaService.downloadAndAcknowledge(
+                item: item, room: room, deviceId: deviceId,
+              );
+            } catch (e) {
+              debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
+            }
           }
         } catch (e) {
-          allRestoreDownloadsSucceeded = false;
-          failedRestoreDownloads++;
-          debugPrint('Audiochat multimedia: descarga automática pendiente: $e');
-        } finally {
-          if (isInitialRestore && mounted) {
-            setState(() {
-              restoreDone++;
-              restoreFailed = failedRestoreDownloads;
-            });
-          }
+          debugPrint('Audiochat multimedia: sincronización pendiente: $e');
         }
       }
-      for (final event in allEvents) {
-        final eventId = '${event['id']}';
-        if (!seen.add(eventId)) continue;
-        if (event['event_type'] == 'storage_warning') {
-          toast('Aviso: el almacenamiento multimedia se acerca al 90 %.');
-        } else if (event['event_type'] == 'cleanup_completed' ||
-            event['event_type'] == 'manual_cleanup_completed') {
-          toast('Limpieza multimedia realizada. Las copias locales se conservan.');
-        } else if (event['event_type'] == 'uploads_paused') {
-          toast('Almacenamiento multimedia lleno: las nuevas subidas están pausadas.');
-        }
-      }
-      if (_restoreMediaCapped && inventorySucceeded && allRestoreDownloadsSucceeded) {
-        _restoredMediaIds = restoreItems.map((item) => '${item['id']}').toSet();
-        await prefs.setStringList('cloud_media_restore_ids_$room', _restoredMediaIds.toList());
-        _restoreMediaCapped = false;
-        await prefs.setBool('cloud_media_restore_done_$room', true);
-      }
-      final recent = seen.toList();
-      await prefs.setStringList(seenKey,
-          recent.length > 200 ? recent.sublist(recent.length - 200) : recent);
     } finally {
       _mediaSyncRunning = false;
-      if (isInitialRestore && mounted) setState(() => restoringCloud = false);
     }
   }
 
   Future<void> _maybeCleanup() async {
-    // La retención la ejecuta el servidor, que comprueba las descargas de
-    // ambos móviles y protege el 40 % más reciente antes de borrar copias.
-    return;
+    if (cleaning || firstLoad) return;
+    cleaning = true;
+    try {
+      final n = await cleanupExpired(messages, retention);
+      if (n > 0 && mounted) setState(() {});
+    } catch (_) {
+    } finally {
+      cleaning = false;
+    }
   }
 
   Future<void> _checkForUpdatesAutomatically() async {
@@ -3202,60 +2661,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body: Column(
         children: [
           _MiniPlayerBar(topics: topics),
-          ValueListenableBuilder<Map<String, int>>(
-            valueListenable: _messageRestoreProgress,
-            builder: (context, progress, _) {
-              final total = progress['total'] ?? 0;
-              final done = progress['done'] ?? 0;
-              final failed = progress['failed'] ?? 0;
-              if (total == 0 || (done >= total && failed == 0)) {
-                return const SizedBox.shrink();
-              }
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    LinearProgressIndicator(
-                      value: total == 0 ? null : (done / total).clamp(0.0, 1.0),
-                      minHeight: 5,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      failed > 0
-                          ? 'Restaurando mensajes y audios: $done de $total · $failed pendientes'
-                          : 'Restaurando mensajes y audios: $done de $total',
-                      style: const TextStyle(fontSize: 11, color: Colors.white70),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          if (restoringCloud || restoreFailed > 0)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  LinearProgressIndicator(
-                    value: restoreTotal == 0 ? null : (restoreDone / restoreTotal).clamp(0.0, 1.0),
-                    minHeight: 5,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    restoreTotal == 0
-                        ? 'Reconstruyendo el historial multimedia desde la nube…'
-                        : (restoreFailed > 0
-                            ? 'Restaurando fotos, vídeos y documentos: $restoreDone de $restoreTotal · $restoreFailed pendientes'
-                            : 'Restaurando fotos, vídeos y documentos: $restoreDone de $restoreTotal'),
-                    style: const TextStyle(fontSize: 11, color: Colors.white70),
-                  ),
-                ],
-              ),
-            ),
           Expanded(child: topics.isEmpty
           ? const Center(
               child: Padding(
@@ -3275,12 +2680,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final id = t['id'] as String;
                 final msgs = messages.where((m) => m['topic_id'] == id).toList();
                 final unread = msgs
-                    .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
+                    .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
                     .length;
                 final last = msgs.isEmpty ? null : msgs.last;
                 final preview = last == null
                     ? 'Sin mensajes todavía'
-                    : '${isMineMessage(last) ? 'Tú' : last['sender_name']}: '
+                    : '${last['sender_id'] == deviceId ? 'Tú' : last['sender_name']}: '
                         '${last['kind'] == 'audio' ? '🎤 Audio' : last['body'] ?? ''}';
                 final (level, alertText) = topicAlert(t, msgs);
                 final avatar = CircleAvatar(
@@ -3407,16 +2812,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _storageSection() {
-    final remoteRows = widget.messages.where((m) =>
-        m['remote_deleted_at'] == null &&
-        ((m['kind'] == 'audio' && m['audio_url'] != null) ||
-         (m['kind'] == 'text' && m['body'] != null))).toList();
-    final used = remoteRows.fold<int>(0, (total, message) {
-      if (message['kind'] == 'audio') return total + audioBytes(message);
-      return total + utf8.encode(message['body']?.toString() ?? '').length;
-    });
+    final online = widget.messages
+        .where((m) => m['kind'] == 'audio' && m['audio_url'] != null)
+        .toList();
+    final used = online.fold<int>(0, (a, m) => a + audioBytes(m));
     final mainRatio = (used / _storageLimit).clamp(0.0, 1.0).toDouble();
     final left = max(0, _storageLimit - used);
+    String when;
+    if (online.isEmpty) {
+      when = 'No hay audios en el servidor';
+    } else {
+      final oldest = online.map(createdMs).reduce(min);
+      final freeAt = DateTime.fromMillisecondsSinceEpoch(oldest)
+          .add(Duration(days: widget.retention));
+      final days = (freeAt.difference(DateTime.now()).inHours / 24).ceil();
+      when = days <= 0
+          ? 'Se liberará espacio hoy'
+          : 'Se liberará espacio en $days día${days == 1 ? '' : 's'}';
+    }
 
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
@@ -3443,7 +2856,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           Text(
-            'Contenido remoto estimado (textos y audios): ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
+            'Audios y datos del chat: ${fmtBytes(used)} de 1 GB · quedan ${fmtBytes(left)}',
             style: const TextStyle(fontSize: 12, color: Colors.white70),
           ),
           const SizedBox(height: 7),
@@ -3455,7 +2868,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            'Textos y audios: retención de 20 días y limpieza al alcanzar el 90 %, empezando por lo más antiguo y conservando al menos el 40 % de la cuota. Solo se elimina el contenido remoto cuando ambos móviles confirman que lo guardan; las copias locales nunca se borran. Al reinstalar: 40 % más reciente de textos por cantidad y de audios por volumen; 20 % de fotos, vídeos y documentos por volumen de cada tipo.',
+            '$when · los audios se borran del servidor a los ${widget.retention} días',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -3470,7 +2883,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             padding: EdgeInsets.symmetric(vertical: 14),
             child: Divider(height: 1, color: Colors.white12),
           ),
-          const Text('Fotos, vídeos y documentos · proyecto multimedia',
+          const Text('Fotos y vídeos · proyecto multimedia',
               style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           ValueListenableBuilder<int>(
@@ -3496,7 +2909,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Al 90 % se limpia aproximadamente el 50 % más antiguo, protegiendo siempre el 30 % más reciente. Las copias locales nunca se borran. Tras reinstalar, se restaura como máximo el 20 % más reciente de cada tipo.',
+                    'Limpieza automática al 90 % · solo se eliminan copias de la nube; las del móvil se conservan.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
@@ -3752,9 +3165,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final zipPath = '${tmp.path}/audiochat_copia_$stamp.zip';
       final metaFile = File('${tmp.path}/data.json');
       await metaFile.writeAsString(jsonEncode({
-        'version': 2,
+        'version': 1,
         'room': room,
         'name': myName,
+        'device': deviceId,
         'heard': _heard.toList(),
         'exported_at': now.toIso8601String(),
       }));
@@ -4471,15 +3885,11 @@ String quoteText(Map<String, dynamic> m) {
         .order('created_at', ascending: true)
         .listen((d) {
       if (!mounted) return;
-      final s = mergeMessageCache(d);
-      unawaited(() async {
-        final cached = await persistMessageCache(s);
-        if (cached) await ackDownloadedMessages(d);
-      }());
+      final s = sorted(d);
       // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
       markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
       // Avisa al otro de que has visto sus mensajes (y leído sus textos)
-      final theirs = s.where((m) => !isMineMessage(m));
+      final theirs = s.where((m) => m['sender_id'] != deviceId);
       addReceipts(
           theirs.where((m) => m.containsKey('seen_at') && m['seen_at'] == null)
               .map((m) => m['id'] as String),
@@ -4518,17 +3928,9 @@ String quoteText(Map<String, dynamic> m) {
       final result = await mediaService.list(room, deviceId, topicId);
       mediaUsedBytes.value = (result['used_bytes'] as num?)?.toInt() ?? mediaUsedBytes.value;
       mediaQuotaBytes.value = (result['quota_bytes'] as num?)?.toInt() ?? mediaQuotaBytes.value;
-      final allRows = ((result['items'] as List?) ?? const [])
+      final rows = ((result['items'] as List?) ?? const [])
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
-      final rows = _restoreMediaCapped
-          ? <Map<String, dynamic>>[]
-          : allRows.where((item) {
-              final created = DateTime.tryParse('${item['created_at']}');
-              return _restoredMediaIds.contains('${item['id']}') ||
-                  (_mediaRestoreCutoff == null ||
-                      (created != null && !created.isBefore(_mediaRestoreCutoff!)));
-            }).toList();
       var downloaded = false;
       for (final item in rows) {
         try {
@@ -4877,7 +4279,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            !isMineMessage(m))
+            m['sender_id'] != deviceId)
         .map((m) => m['id'] as String)
         .toList();
     if (ids.isEmpty) return;
@@ -4895,12 +4297,7 @@ String quoteText(Map<String, dynamic> m) {
   Future<void> _moveSelected() async {
     final chosen = [
       ...msgs,
-      ...mediaMsgs.map((m) => {
-        ...m,
-        'sender_id': m['sender_device_id'],
-        'sender_user_id': m['sender_user_id'],
-        '_media': true,
-      }),
+      ...mediaMsgs.map((m) => {...m, 'sender_id': m['sender_device_id'], '_media': true}),
     ].where((m) => selected.contains(m['id']) && m['_pending'] != true).toList();
     if (chosen.isEmpty) return;
     List<Map<String, dynamic>> available = [];
@@ -5014,7 +4411,7 @@ String quoteText(Map<String, dynamic> m) {
     final matches = msgs.where((m) => selected.contains(m['id']));
     if (matches.isEmpty) return;
     final message = matches.first;
-    if (!isMineMessage(message) || message['kind'] != 'text') {
+    if (message['sender_id'] != deviceId || message['kind'] != 'text') {
       snack(context, 'Solo puedes editar tus propios mensajes de texto');
       return;
     }
@@ -5049,8 +4446,7 @@ String quoteText(Map<String, dynamic> m) {
   Future<void> _doDelete(List<Map<String, dynamic>> list) async {
     try {
       await deleteMessages(list);
-      final ids = list.map((m) => m['id'] as String).toSet();
-      await removeCachedMessages(ids);
+      final ids = list.map((m) => m['id']).toSet();
       if (mounted) {
         setState(() {
           msgs.removeWhere((m) => ids.contains(m['id']));
@@ -5081,7 +4477,7 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _toggleImportant() async {
     final mine = msgs
-        .where((m) => selected.contains(m['id']) && isMineMessage(m))
+        .where((m) => selected.contains(m['id']) && m['sender_id'] == deviceId)
         .toList();
     if (mine.isEmpty) {
       snack(context, 'Solo puedes marcar como importantes tus propios mensajes');
@@ -5126,7 +4522,7 @@ String quoteText(Map<String, dynamic> m) {
   }
 
   int _firstUnheardIndex() => msgs.indexWhere(
-      (m) => !isMineMessage(m) && !isHeard(m['id'] as String));
+      (m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String));
 
   /// Va al audio más antiguo que no has escuchado, para seguir desde ahí.
   Future<void> _goFirstUnheard() async {
@@ -5204,7 +4600,7 @@ String quoteText(Map<String, dynamic> m) {
                     }),
                     title: Text(
                       '🎤 ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)} · '
-                      '${isMineMessage(m) ? 'Tú' : m['sender_name']}',
+                      '${m['sender_id'] == deviceId ? 'Tú' : m['sender_name']}',
                     ),
                     subtitle: Text(() {
                       final t = DateTime.parse(m['created_at'] as String).toLocal();
@@ -5416,7 +4812,7 @@ String quoteText(Map<String, dynamic> m) {
   /// Franja "Respondiendo a…" encima de la caja de escribir.
   Widget _replyStrip() {
     final r = replyTo!;
-    final who = isMineMessage(r) ? 'Tú' : '${r['sender_name']}';
+    final who = r['sender_id'] == deviceId ? 'Tú' : '${r['sender_name']}';
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
@@ -5623,13 +5019,12 @@ String quoteText(Map<String, dynamic> m) {
     final mediaRows = mediaMsgs.map((m) => {
       ...m,
       'sender_id': m['sender_device_id'],
-      'sender_user_id': m['sender_user_id'],
       '_media': true,
     }).toList();
     final all = [...view, ...extra, ...mediaRows]
       ..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
     final unheardList = msgs
-        .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
+        .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
         .toList();
     final unheardCount = unheardList.length;
     final anyImpUnheard = unheardList.any((m) => m['important'] == true);
@@ -5637,7 +5032,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            !isMineMessage(m))
+            m['sender_id'] != deviceId)
         .map((m) => m['id'] as String)
         .toList();
     return PopScope(
@@ -5794,11 +5189,11 @@ String quoteText(Map<String, dynamic> m) {
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
-                                      ? (isMineMessage({'sender_id': mediaReply['sender_device_id'], 'sender_user_id': mediaReply['sender_user_id']}) ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                      ? (mediaReply['sender_device_id'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
                                           quoteText({...mediaReply, '_media': true}))
                                       : (orig == null
                                           ? ('', 'Mensaje eliminado')
-                                          : (isMineMessage(orig)
+                                          : (orig['sender_id'] == deviceId
                                               ? 'Tú'
                                               : '${orig['sender_name']}',
                                               quoteText(orig))),
@@ -5991,7 +5386,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   @override
   Widget build(BuildContext context) {
     final m = widget.message;
-    final mine = isMineMessage(m);
+    final mine = m['sender_id'] == deviceId;
     final photo = m['kind'] == 'photo';
     final document = m['kind'] == 'document';
     final url = m['signed_url'] as String?;
@@ -6148,7 +5543,7 @@ class _BubbleState extends State<Bubble> {
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
-  bool get mine => isMineMessage(widget.m);
+  bool get mine => widget.m['sender_id'] == deviceId;
 
   void _tick() {
     if (mounted) setState(() {});
@@ -6188,8 +5583,7 @@ class _BubbleState extends State<Bubble> {
       await p.stop();
       _sharedPlayingMessageId = id;
       _sharedPlayingTopicId = widget.m['topic_id'] as String;
-      final signedUrl = hasLocal ? null : await _signedAudioUrl(url!);
-      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(signedUrl!));
+      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
       await p.seek(Duration(milliseconds: savedPosition));
       await p.setPlaybackRate(speed);
       if (mounted) {
@@ -6277,10 +5671,7 @@ class _BubbleState extends State<Bubble> {
         if (url == null || url.isEmpty) {
           throw StateError('Este audio ya no está disponible en este móvil ni en el servidor.');
         }
-        await _download(
-          id, url,
-          expectedBytes: (widget.m['size_bytes'] as num?)?.toInt(),
-        );
+        await _download(id, url);
         file = await localFile(id);
       }
       if (!await file.exists()) {
@@ -6340,13 +5731,12 @@ class _BubbleState extends State<Bubble> {
       await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
       await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
-      final signedUrl = hasLocal ? null : await _signedAudioUrl(url!);
       try {
-        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(signedUrl!));
+        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
       } catch (error) {
-        if (!hasLocal || signedUrl == null) rethrow;
+        if (!hasLocal || url == null) rethrow;
         await p.stop();
-        await p.play(UrlSource(signedUrl));
+        await p.play(UrlSource(url));
       }
       await p.setPlaybackRate(speed);
     }
@@ -6621,10 +6011,8 @@ class _BubbleState extends State<Bubble> {
                   else
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: screenW * 0.72),
-                      child: Text(
-                        '${m['body'] ?? (m['remote_deleted_at'] != null ? 'Contenido antiguo no disponible en la nube' : '')}',
-                        style: const TextStyle(fontSize: 16),
-                      ),
+                      child: Text('${m['body'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
                     ),
                   if (isAudio && !expired) ...[
                     SizedBox(
