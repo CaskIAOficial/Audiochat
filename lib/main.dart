@@ -5561,7 +5561,7 @@ class _MediaBubbleState extends State<MediaBubble> {
             children: [
               if (!mine) Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 5),
-                child: Text('${m['sender_name'] ?? 'Amigo'}',
+                child: Text('${m['sender_name'] ?? m['sender'] ?? 'Amigo'}',
                   style: const TextStyle(fontSize: 11, color: kAccent, fontWeight: FontWeight.bold)),
               ),
               if (document)
