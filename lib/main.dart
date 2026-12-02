@@ -840,48 +840,126 @@ Future<void> _removeLocal(List<Map<String, dynamic>> list) async {
 final _dlQueue = <Map<String, dynamic>>[];
 final _dlQueued = <String>{};
 bool _dlRunning = false;
+const _audioDownloadRetryKey = 'audiochat_audio_download_retry_v1';
+const int _maxAudioDownloadAttempts = 6;
 
-/// Descarga el audio al móvil (como WhatsApp), de uno en uno.
+Future<Map<String, dynamic>> _audioDownloadRetryState() async {
+  final raw = prefs.getString(_audioDownloadRetryKey);
+  if (raw == null || raw.isEmpty) return <String, dynamic>{};
+  try { return Map<String, dynamic>.from(jsonDecode(raw) as Map); }
+  catch (_) { return <String, dynamic>{}; }
+}
+
+Future<bool> _audioDownloadRetryAllowed(String id) async {
+  final state = await _audioDownloadRetryState();
+  final entry = state[id];
+  if (entry is! Map) return true;
+  final attempts = (entry['attempts'] as num?)?.toInt() ?? 0;
+  final nextAt = (entry['nextAt'] as num?)?.toInt() ?? 0;
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (attempts >= _maxAudioDownloadAttempts) {
+    if (now < nextAt) return false;
+    state[id] = <String, dynamic>{'attempts': 0, 'nextAt': 0};
+    await prefs.setString(_audioDownloadRetryKey, jsonEncode(state));
+    return true;
+  }
+  return now >= nextAt;
+}
+
+Future<void> _recordAudioDownloadFailure(String id) async {
+  final state = await _audioDownloadRetryState();
+  final old = state[id] is Map
+      ? Map<String, dynamic>.from(state[id] as Map)
+      : <String, dynamic>{};
+  final attempts = ((old['attempts'] as num?)?.toInt() ?? 0) + 1;
+  const delaysMinutes = <int>[1, 5, 20, 60, 360, 1440];
+  old['attempts'] = attempts;
+  old['nextAt'] = DateTime.now().millisecondsSinceEpoch +
+      delaysMinutes[min(attempts - 1, delaysMinutes.length - 1)] * 60000;
+  state[id] = old;
+  if (state.length > 1000) {
+    final ordered = state.entries.toList()
+      ..sort((a, b) => ((a.value as Map)['nextAt'] as num? ?? 0)
+          .compareTo((b.value as Map)['nextAt'] as num? ?? 0));
+    for (final entry in ordered.take(state.length - 1000)) {
+      state.remove(entry.key);
+    }
+  }
+  await prefs.setString(_audioDownloadRetryKey, jsonEncode(state));
+}
+
+Future<void> _clearAudioDownloadFailure(String id) async {
+  final state = await _audioDownloadRetryState();
+  if (state.remove(id) != null) {
+    await prefs.setString(_audioDownloadRetryKey, jsonEncode(state));
+  }
+}
+
+/// Descarga el audio al móvil (como WhatsApp), de uno en uno y sin
+/// repetir una descarga que ya terminó o reintentar continuamente un fallo.
 void enqueueDownload(Map<String, dynamic> m) {
   final id = m['id'] as String;
   if (m['kind'] != 'audio' || m['audio_url'] == null) return;
   if (localIds.contains(id) || _dlQueued.contains(id)) return;
   _dlQueued.add(id);
   _dlQueue.add(m);
-  _pumpDownloads();
+  unawaited(_pumpDownloads());
 }
 
 Future<void> _pumpDownloads() async {
   if (_dlRunning) return;
   _dlRunning = true;
-  while (_dlQueue.isNotEmpty) {
-    final m = _dlQueue.removeAt(0);
-    final id = m['id'] as String;
-    try {
-      await _download(id, m['audio_url'] as String);
-    } catch (_) {}
-    _dlQueued.remove(id);
+  try {
+    while (_dlQueue.isNotEmpty) {
+      final m = _dlQueue.removeAt(0);
+      final id = m['id'] as String;
+      try {
+        final dst = await localFile(id);
+        if (await dst.exists() && await dst.length() > 0) {
+          localIds.add(id);
+          localTick.value++;
+          await _clearAudioDownloadFailure(id);
+          continue;
+        }
+        if (!await _audioDownloadRetryAllowed(id)) continue;
+        await _download(id, m['audio_url'] as String);
+        await _clearAudioDownloadFailure(id);
+      } catch (_) {
+        await _recordAudioDownloadFailure(id);
+      } finally {
+        _dlQueued.remove(id);
+      }
+    }
+  } finally {
+    _dlRunning = false;
   }
-  _dlRunning = false;
 }
 
 Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
+  if (await dst.exists() && await dst.length() > 0) {
+    localIds.add(id);
+    return;
+  }
   final part = File('${dst.path}.part');
   final client = HttpClient();
   try {
     final req = await client.getUrl(Uri.parse(url));
-    final res = await req.close();
+    final res = await req.close().timeout(const Duration(seconds: 60));
     if (res.statusCode != 200) {
       await res.drain();
       throw HttpException('HTTP ${res.statusCode}');
     }
     await res.pipe(part.openWrite());
+    if (await part.length() <= 0) throw const HttpException('Audio vacío');
     await part.rename(dst.path);
     localIds.add(id);
     localTick.value++;
   } finally {
-    client.close();
+    client.close(force: true);
+    if (await part.exists()) {
+      try { await part.delete(); } catch (_) {}
+    }
   }
 }
 
