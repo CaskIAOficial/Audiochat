@@ -66,11 +66,11 @@ proguard.write_text("""-keepattributes Signature
 s = g.read_text(encoding="utf-8")
 if "proguard-rules.pro" not in s:
     if is_kts:
-        pattern = r"(buildTypes\\s*\\{\\s*release\\s*\\{)"
-        rule = r'\\1\\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")'
+        pattern = r"(buildTypes\s*\{\s*release\s*\{)"
+        rule = r'\1\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")'
     else:
-        pattern = r"(buildTypes\\s*\\{\\s*release\\s*\\{)"
-        rule = r"\\1\\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'"
+        pattern = r"(buildTypes\s*\{\s*release\s*\{)"
+        rule = r"\1\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'"
     s, count = re.subn(pattern, rule, s, count=1)
     if count != 1:
         sys.exit("No se pudo asociar proguard-rules.pro al build release")
