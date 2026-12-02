@@ -1694,22 +1694,52 @@ Future<void> _initializeAudiochat() async {
         ));
         return;
       }
-      // Con la app en primer plano, silencia únicamente el tema que el usuario
-      // está leyendo. Los avisos de otros temas siguen llegando normalmente.
-      if (topicId.isNotEmpty &&
-          topicId != openTopicId &&
-          (alertType == 'buzz' || alertType == 'important' || alertType == 'topic_important')) {
+      // En modo prueba individual, mostrar siempre las alertas especiales,
+      // incluso si el usuario tiene abierto el mismo tema en primer plano.
+      // Así el probador puede comprobar los cuatro canales sin necesitar otro móvil.
+      final isSpecialAlert = alertType == 'buzz' ||
+          alertType == 'important' || alertType == 'topic_important';
+      if (data['test_self'] == 'true' &&
+          topicId.isNotEmpty && isSpecialAlert) {
         unawaited(showSpecialAlert(
           alertType: alertType!,
-          alertId: data['alert_id'] ?? '${topicId}_$alertType',
+          alertId: data['alert_id'] ?? '${topicId}_${alertType}',
           topicId: topicId,
           title: data['notification_title'] ??
-              (alertType == 'buzz' ? '‼️ ZUMBADOR' : '❗ MUY IMPORTANTE'),
+              (alertType == 'buzz'
+                  ? '‼️ ZUMBADOR'
+                  : alertType == 'topic_important'
+                      ? '❗ IMPORTANTE'
+                      : '❗ MUY IMPORTANTE'),
           body: data['notification_body'] ??
-              (alertType == 'buzz' ? 'Te están llamando a este tema' : 'Mensaje muy importante'),
+              (alertType == 'buzz'
+                  ? 'Te están llamando a este tema'
+                  : alertType == 'topic_important'
+                      ? 'Aviso del tema Importante'
+                      : 'Mensaje muy importante'),
         ));
+        return;
       }
-    });
+      // En uso normal, silencia únicamente el tema que el usuario está leyendo.
+      if (topicId.isNotEmpty && topicId != openTopicId && isSpecialAlert) {
+        unawaited(showSpecialAlert(
+          alertType: alertType!,
+          alertId: data['alert_id'] ?? '${topicId}_${alertType}',
+          topicId: topicId,
+          title: data['notification_title'] ??
+              (alertType == 'buzz'
+                  ? '‼️ ZUMBADOR'
+                  : alertType == 'topic_important'
+                      ? '❗ IMPORTANTE'
+                      : '❗ MUY IMPORTANTE'),
+          body: data['notification_body'] ??
+              (alertType == 'buzz'
+                  ? 'Te están llamando a este tema'
+                  : alertType == 'topic_important'
+                      ? 'Aviso del tema Importante'
+                      : 'Mensaje muy importante'),
+        ));
+      }    });
     try {
       await FirebaseMessaging.instance.requestPermission(
         alert: true, badge: true, sound: true,
