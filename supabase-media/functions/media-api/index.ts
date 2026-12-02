@@ -218,7 +218,7 @@ async function scheduledCleanup() {
   if (Date.now() - new Date(config.warning_sent_at).getTime() < 3600000) {
     return { waiting_for_warning_window: true, used_bytes: used };
   }
-  const result = await cleanupOldest(undefined, Number(config.minimum_keep_fraction));
+  const result = await cleanupOldest();
   const after = await usedBytes();
   if (after < quota * Number(config.warning_threshold)) {
     await admin.from("media_config").update({
@@ -228,7 +228,7 @@ async function scheduledCleanup() {
   return { ...expired, ...result, used_after_bytes: after };
 }
 
-async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFraction?: number) {
+async function cleanupOldest(requiredBytes?: number) {
   const before = await usedBytes();
   // En una subida prioritaria solo liberar el espacio que falta. La limpieza
   // programada conserva su objetivo de liberar aproximadamente el 50 %.
@@ -585,7 +585,6 @@ Deno.serve(async (req: Request) => {
         // más antiguos que ya estén descargados y confirmados por ambos móviles.
         const result = await cleanupOldest(
           Math.max(0, used + bytes.length - Number(config.quota_bytes)),
-          Number(config.minimum_keep_fraction),
         );
         used = await usedBytes();
         if (used + bytes.length > Number(config.quota_bytes)) {
