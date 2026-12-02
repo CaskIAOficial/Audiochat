@@ -138,10 +138,10 @@ async function emitToRooms(eventType: string, details: Record<string, unknown>) 
 
 async function cleanupExpiredMedia() {
   const { data: config, error: configError } = await admin.from("media_config")
-    .select("quota_bytes,minimum_keep_fraction").eq("id", true).single();
+    .select("quota_bytes").eq("id", true).single();
   if (configError) throw configError;
   const quota = Number(config.quota_bytes ?? QUOTA);
-  const minimumKeepFraction = Math.max(0.20, Math.min(0.95, Number(config.minimum_keep_fraction ?? 0.20)));
+  const minimumKeepFraction = 0.20;
   const minimumKeepBytes = quota * minimumKeepFraction;
   const allItems: Array<{id:string;room_hash:string;object_path:string;size_bytes:number|string;created_at:string}> = [];
   for (let offset = 0; ; offset += 1000) {
@@ -249,7 +249,7 @@ async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFracti
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
   // Para fotos, vídeos y documentos se reserva como mínimo el 20 % de la cuota remota.
-  const minimumKeepFraction = Math.max(0.20, Math.min(0.95, configuredMinimumKeepFraction ?? 0.20));
+  const minimumKeepFraction = 0.20;
   const { data: cleanupConfig, error: cleanupConfigError } = await admin.from("media_config")
     .select("quota_bytes").eq("id", true).single();
   if (cleanupConfigError) throw cleanupConfigError;
