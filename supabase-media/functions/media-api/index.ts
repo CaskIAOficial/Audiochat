@@ -280,18 +280,6 @@ Deno.serve(async (req: Request) => {
     }
 
     const authHeader = req.headers.get("Authorization") ?? "";
-    const authResponse = await fetch("https://fsxafpuwvlsqijptslnd.supabase.co/auth/v1/user", {
-      headers: {
-        apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
-        Authorization: authHeader,
-      },
-    });
-    if (!authHeader.startsWith("Bearer ") || !authResponse.ok) {
-      return json({ error: "Inicia sesión con tu cuenta de Audiochat." }, 401);
-    }
-    const authUser = await authResponse.json();
-    if (typeof authUser?.id !== "string") return json({ error: "Sesión no válida." }, 401);
-
     const roomCode = req.headers.get("x-audiochat-room") ?? "";
     const deviceId = req.headers.get("x-audiochat-device-id") ?? "";
     const participantName = req.headers.get("x-audiochat-sender") ?? "";
@@ -299,28 +287,50 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Sala o dispositivo no autorizado." }, 400);
     }
 
-    // El JWT pertenece al proyecto principal. Además de validar el usuario,
-    // se comprueba que figure en uno de los dos puestos de la sala y que use
-    // el dispositivo actualmente asociado a su cuenta.
-    const membershipUrl = new URL("https://fsxafpuwvlsqijptslnd.supabase.co/rest/v1/room_members");
-    membershipUrl.searchParams.set("select", "slot,device_id");
-    membershipUrl.searchParams.set("room", "eq." + roomCode);
-    membershipUrl.searchParams.set("user_id", "eq." + authUser.id);
-    const membershipResponse = await fetch(membershipUrl, {
-      headers: {
-        apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
-        Authorization: authHeader,
-      },
-    });
-    if (!membershipResponse.ok) return json({ error: "No perteneces a esta sala privada." }, 403);
-    const memberships = await membershipResponse.json();
-    if (!Array.isArray(memberships) || memberships.length !== 1 ||
-        memberships[0].device_id !== deviceId) {
-      return json({ error: "Este dispositivo no está vinculado a tu cuenta." }, 403);
-    }
-
     const roomHash = await hashRoom(roomCode);
-    await registerDevice(roomHash, deviceId, participantName, authUser.id);
+    let authUserId: string | null = null;
+    if (authHeader.startsWith("Bearer ")) {
+      const authResponse = await fetch("https://fsxafpuwvlsqijptslnd.supabase.co/auth/v1/user", {
+        headers: {
+          apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
+          Authorization: authHeader,
+        },
+      });
+      if (!authResponse.ok) return json({ error: "Sesión no válida." }, 401);
+      const authUser = await authResponse.json();
+      if (typeof authUser?.id !== "string") return json({ error: "Sesión no válida." }, 401);
+      authUserId = authUser.id;
+
+      const membershipUrl = new URL("https://fsxafpuwvlsqijptslnd.supabase.co/rest/v1/room_members");
+      membershipUrl.searchParams.set("select", "slot,device_id");
+      membershipUrl.searchParams.set("room", "eq." + roomCode);
+      membershipUrl.searchParams.set("user_id", "eq." + authUserId);
+      const membershipResponse = await fetch(membershipUrl, {
+        headers: {
+          apikey: "sb_publishable_ksAEQAtso_78SRyAR6-Iiw_zAH8RfEa",
+          Authorization: authHeader,
+        },
+      });
+      if (!membershipResponse.ok) return json({ error: "No perteneces a esta sala privada." }, 403);
+      const memberships = await membershipResponse.json();
+      if (!Array.isArray(memberships) || memberships.length !== 1 ||
+          memberships[0].device_id !== deviceId) {
+        return json({ error: "Este dispositivo no está vinculado a tu cuenta." }, 403);
+      }
+      await registerDevice(roomHash, deviceId, participantName, authUserId);
+    } else {
+      // Compatibilidad con el cliente clásico v81: solo se aceptan los dos
+      // dispositivos que ya estaban registrados antes de retirar el inicio
+      // de sesión. No se crea ni se ocupa un puesto nuevo desde una llamada anónima.
+      const { data: legacyDevice, error: legacyDeviceError } = await admin.from("media_devices")
+        .select("device_id").eq("room_hash", roomHash).eq("device_id", deviceId).maybeSingle();
+      if (legacyDeviceError) throw legacyDeviceError;
+      if (!legacyDevice) return json({ error: "Este móvil no está entre los dos dispositivos registrados." }, 403);
+      const { error: seenError } = await admin.from("media_devices")
+        .update({ last_seen_at: new Date().toISOString() })
+        .eq("room_hash", roomHash).eq("device_id", deviceId);
+      if (seenError) throw seenError;
+    }
 
     if (action === "register") return json({ registered: true });
 
@@ -502,7 +512,7 @@ Deno.serve(async (req: Request) => {
       if (uploadError) throw uploadError;
       const { error: insertError } = await admin.from("media_items").insert({
         id: mediaId, room_hash: roomHash, topic_id: topicId,
-        sender_device_id: deviceId, sender_user_id: authUser.id, sender_name: sender, kind,
+        sender_device_id: deviceId, sender_user_id: authUserId, sender_name: sender, kind,
         object_path: path, mime_type: mime, file_name: fileName, size_bytes: bytes.length,
         duration_ms: duration > 0 ? Math.min(Math.round(duration), 3600000) : null,
       });

@@ -16,7 +16,6 @@ perms = """    <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 """
 queries = """    <queries>
         <intent>
@@ -51,45 +50,6 @@ else:
     if "coreLibraryDesugaringEnabled" not in s:
         s = re.sub(r"(compileOptions\s*\{)", r"\1\n        coreLibraryDesugaringEnabled true", s, count=1)
         s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
-
-# 2c) Firma de release explícita. No dependemos del valor predeterminado de Flutter.
-# Se usa siempre el mismo keystore versionado en el repositorio.
-if is_kts:
-    signing_block = '''
-    signingConfigs {
-        create("audiochatRelease") {
-            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-'''
-    s = re.sub(r"(android\s*\{)", r"\1" + signing_block, s, count=1)
-    s, count = re.subn(
-        r"(buildTypes\s*\{\s*release\s*\{)",
-        r'\1\n            signingConfig = signingConfigs.getByName("audiochatRelease")',
-        s, count=1,
-    )
-else:
-    signing_block = '''
-    signingConfigs {
-        audiochatRelease {
-            storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")
-            storePassword "android"
-            keyAlias "androiddebugkey"
-            keyPassword "android"
-        }
-    }
-'''
-    s = re.sub(r"(android\s*\{)", r"\1" + signing_block, s, count=1)
-    s, count = re.subn(
-        r"(buildTypes\s*\{\s*release\s*\{)",
-        r"\1\n            signingConfig signingConfigs.audiochatRelease",
-        s, count=1,
-    )
-if count != 1:
-    sys.exit("No pude fijar la firma del tipo release de forma segura")
 
 g.write_text(s, encoding="utf-8")
 print("Android ajustado:", g)
@@ -182,19 +142,6 @@ import java.io.FileInputStream
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/device_identity")
-            .setMethodCallHandler { call, result ->
-                if (call.method == "getStableDeviceId") {
-                    val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
-                    if (androidId.isNullOrBlank()) {
-                        result.error("ANDROID_ID_UNAVAILABLE", "Android no devolvió un identificador estable.", null)
-                    } else {
-                        result.success("android-" + androidId)
-                    }
-                } else {
-                    result.notImplemented()
-                }
-            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/notification_settings")
             .setMethodCallHandler { call, result ->
                 if (call.method == "openChannelSettings") {
@@ -272,40 +219,6 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (error: Exception) {
                     result.error("GALLERY_SAVE_FAILED", error.message, null)
-                }
-            }
-        // Android mantiene esta descarga aunque Flutter o Audiochat se cierren.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/app_update")
-            .setMethodCallHandler { call, result ->
-                if (call.method != "enqueueApkDownload") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                try {
-                    val url = call.argument<String>("url")
-                    val version = call.argument<Int>("version")
-                    if (url.isNullOrBlank() || !url.startsWith("https://") || version == null || version <= 0) {
-                        result.error("INVALID_UPDATE", "La URL o versión de la actualización no es válida.", null)
-                        return@setMethodCallHandler
-                    }
-                    val manager = getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                    val request = android.app.DownloadManager.Request(android.net.Uri.parse(url)).apply {
-                        setTitle("Actualizando Audiochat v$version")
-                        setDescription("Descargando APK. Continuará aunque cierres Audiochat.")
-                        setMimeType("application/vnd.android.package-archive")
-                        setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        setAllowedOverMetered(true)
-                        setAllowedOverRoaming(true)
-                        setVisibleInDownloadsUi(true)
-                        setDestinationInExternalFilesDir(
-                            this@MainActivity,
-                            android.os.Environment.DIRECTORY_DOWNLOADS,
-                            "Audiochat-v$version.apk"
-                        )
-                    }
-                    result.success(manager.enqueue(request))
-                } catch (error: Exception) {
-                    result.error("UPDATE_DOWNLOAD_FAILED", error.message, null)
                 }
             }
     }

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Cliente independiente para multimedia. No usa ni modifica la conexión
 /// Supabase principal de Audiochat (Famiter).
@@ -121,16 +120,8 @@ class MediaService {
     try {
       final request = await client.postUrl(Uri.parse('$_baseUrl/functions/v1/media-api'));
       request.headers.set('apikey', _publishableKey);
-      final accessToken = Supabase.instance.client.auth.currentSession?.accessToken;
-      if (accessToken == null || accessToken.isEmpty) {
-        throw StateError('Inicia sesión antes de usar el almacenamiento multimedia.');
-      }
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
       request.headers.set('x-audiochat-room', room);
       request.headers.set('x-audiochat-device-id', deviceId);
-      final identityPrefs = await SharedPreferences.getInstance();
-      final participantName = identityPrefs.getString('name') ?? '';
-      if (participantName.isNotEmpty) request.headers.set('x-audiochat-sender', participantName);
       request.headers.set('x-audiochat-action', action);
       if (topicId != null) request.headers.set('x-audiochat-topic-id', topicId);
       if (toTopicId != null) request.headers.set('x-audiochat-to-topic-id', toTopicId);
@@ -303,14 +294,6 @@ class MediaService {
       final mime = item['mime_type'] as String;
       final file = await localFile(id, mime);
     if (await file.exists() && await file.length() > 0) {
-      final localLength = await file.length();
-      final expectedLength = (item['size_bytes'] as num?)?.toInt() ?? 0;
-      if (expectedLength > 0 && localLength != expectedLength) {
-        throw FileSystemException(
-          'La copia local no coincide con el tamaño original; no se confirma la descarga.',
-          file.path,
-        );
-      }
       // Si el archivo ya estaba en el almacenamiento privado de Audiochat,
       // también lo publicamos en la galería al actualizar a esta versión.
       try {
@@ -344,12 +327,7 @@ class MediaService {
         throw HttpException('No se pudo descargar el archivo (HTTP ${response.statusCode})');
       }
       await response.pipe(part.openWrite());
-      final downloadedLength = await part.length();
-      if (downloadedLength == 0) throw const HttpException('El archivo descargado está vacío');
-      final expectedLength = (item['size_bytes'] as num?)?.toInt() ?? 0;
-      if (expectedLength > 0 && downloadedLength != expectedLength) {
-        throw HttpException('La descarga multimedia está incompleta; no se confirma ni se guarda.');
-      }
+      if (await part.length() == 0) throw const HttpException('El archivo descargado está vacío');
       if (await file.exists()) await file.delete();
       await part.rename(file.path);
       // Copia a MediaStore: aparecerá en Galería/Fotos fuera de Audiochat.
