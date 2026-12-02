@@ -21,6 +21,8 @@ class MediaService {
   bool _uploading = false;
   static const _queueKey = 'audiochat_media_upload_queue_v1';
   static const _gallerySavedKey = 'audiochat_gallery_saved_media_v1';
+  static const _downloadRetryKey = 'audiochat_media_download_retry_v1';
+  static const int _maxAutomaticDownloadAttempts = 6;
   static const MethodChannel _galleryChannel = MethodChannel('audiochat/media_gallery');
 
   Future<List<Map<String, dynamic>>> _readUploadQueue() async {
@@ -283,6 +285,45 @@ class MediaService {
     await prefs.setStringList(_gallerySavedKey, saved);
   }
 
+  Future<Map<String, dynamic>> _downloadRetryState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_downloadRetryKey);
+    if (raw == null || raw.isEmpty) return <String, dynamic>{};
+    try { return Map<String, dynamic>.from(jsonDecode(raw) as Map); }
+    catch (_) { return <String, dynamic>{}; }
+  }
+
+  Future<bool> _downloadRetryAllowed(String id) async {
+    final state = await _downloadRetryState();
+    final entry = state[id];
+    if (entry is! Map) return true;
+    final attempts = (entry['attempts'] as num?)?.toInt() ?? 0;
+    if (attempts >= _maxAutomaticDownloadAttempts) return false;
+    final nextAt = (entry['nextAt'] as num?)?.toInt() ?? 0;
+    return DateTime.now().millisecondsSinceEpoch >= nextAt;
+  }
+
+  Future<void> _recordDownloadFailure(String id) async {
+    final state = await _downloadRetryState();
+    final old = state[id] is Map ? Map<String, dynamic>.from(state[id] as Map) : <String, dynamic>{};
+    final attempts = ((old['attempts'] as num?)?.toInt() ?? 0) + 1;
+    // Reintentos espaciados y limitados: nunca repetir una descarga cada 20 s indefinidamente.
+    const delays = <int>[1, 5, 20, 60, 360];
+    final delayMinutes = attempts <= delays.length ? delays[attempts - 1] : 0;
+    old['attempts'] = attempts;
+    old['nextAt'] = DateTime.now().millisecondsSinceEpoch + delayMinutes * 60 * 1000;
+    state[id] = old;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_downloadRetryKey, jsonEncode(state));
+  }
+
+  Future<void> _clearDownloadFailure(String id) async {
+    final state = await _downloadRetryState();
+    if (state.remove(id) == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_downloadRetryKey, jsonEncode(state));
+  }
+
   Future<bool> downloadAndAcknowledge({
     required Map<String, dynamic> item,
     required String room,
@@ -341,7 +382,11 @@ class MediaService {
       }
       await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
       _acknowledged.add(id);
+      await _clearDownloadFailure(id);
       return true;
+    } catch (_) {
+      await _recordDownloadFailure(id);
+      rethrow;
     } finally {
       client.close(force: true);
       if (await part.exists()) {
