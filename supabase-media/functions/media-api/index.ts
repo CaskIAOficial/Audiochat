@@ -5,6 +5,7 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const BUCKET = "media";
 const QUOTA = 1024 * 1024 * 1024;
 const MAX_FILE = 45 * 1024 * 1024;
+const MEDIA_RETENTION_DAYS = 20;
 const ALLOWED = new Set([
   "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
   "video/mp4", "video/quicktime", "video/webm",
@@ -135,14 +136,75 @@ async function emitToRooms(eventType: string, details: Record<string, unknown>) 
   if (insertError) throw insertError;
 }
 
+async function cleanupExpiredMedia() {
+  const { data: config, error: configError } = await admin.from("media_config")
+    .select("quota_bytes,minimum_keep_fraction").eq("id", true).single();
+  if (configError) throw configError;
+  const quota = Number(config.quota_bytes ?? QUOTA);
+  const minimumKeepFraction = Math.max(0.20, Math.min(0.95, Number(config.minimum_keep_fraction ?? 0.20)));
+  const minimumKeepBytes = quota * minimumKeepFraction;
+  const allItems: Array<{id:string;room_hash:string;object_path:string;size_bytes:number|string;created_at:string}> = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await admin.from("media_items")
+      .select("id,room_hash,object_path,size_bytes,created_at")
+      .is("remote_deleted_at", null)
+      .order("created_at", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    allItems.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  const protectedIds = new Set<string>();
+  let protectedBytes = 0;
+  for (const item of [...allItems].reverse()) {
+    if (protectedBytes >= minimumKeepBytes) break;
+    protectedIds.add(item.id);
+    protectedBytes += Number(item.size_bytes || 0);
+  }
+  const cutoff = Date.now() - MEDIA_RETENTION_DAYS * 86400000;
+  let deleted = 0;
+  let freed = 0;
+  for (const item of allItems) {
+    if (new Date(item.created_at).getTime() > cutoff) break;
+    if (protectedIds.has(item.id)) continue;
+    const { data: room, error: roomError } = await admin.from("media_rooms")
+      .select("expected_devices").eq("room_hash", item.room_hash).single();
+    if (roomError) throw roomError;
+    const { count: devices, error: devicesError } = await admin.from("media_devices")
+      .select("*", { count: "exact", head: true }).eq("room_hash", item.room_hash);
+    if (devicesError) throw devicesError;
+    if ((devices ?? 0) < room.expected_devices) continue;
+    const { count: acks, error: ackError } = await admin.from("media_download_acks")
+      .select("*", { count: "exact", head: true }).eq("item_id", item.id)
+      .eq("room_hash", item.room_hash);
+    if (ackError) throw ackError;
+    if ((acks ?? 0) < room.expected_devices) continue;
+    const { error: removeError } = await admin.storage.from(BUCKET).remove([item.object_path]);
+    if (removeError) throw removeError;
+    const { error: updateError } = await admin.from("media_items")
+      .update({ remote_deleted_at: new Date().toISOString() }).eq("id", item.id);
+    if (updateError) throw updateError;
+    deleted++;
+    freed += Number(item.size_bytes || 0);
+  }
+  if (deleted > 0) {
+    await emitToRooms("cleanup_completed", {
+      reason: "retention_20_days", deleted_files: deleted, freed_bytes: freed,
+      minimum_keep_fraction: minimumKeepFraction,
+    });
+  }
+  return { expired_deleted: deleted, expired_freed_bytes: freed, protected_newest_bytes: protectedBytes };
+}
+
 async function scheduledCleanup() {
   const { data: config, error } = await admin.from("media_config")
     .select("*").eq("id", true).single();
   if (error) throw error;
+  const expired = await cleanupExpiredMedia();
   const used = await usedBytes();
   const quota = Number(config.quota_bytes);
   if (used < quota * Number(config.cleanup_threshold)) {
-    return { skipped: true, reason: "below_threshold", used_bytes: used };
+    return { ...expired, skipped: true, reason: "below_threshold", used_bytes: used };
   }
   if (!config.warning_sent_at) {
     await emitToRooms("storage_warning", {
@@ -151,7 +213,7 @@ async function scheduledCleanup() {
     await admin.from("media_config").update({
       warning_sent_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }).eq("id", true);
-    return { warning_sent: true, used_bytes: used };
+    return { ...expired, warning_sent: true, used_bytes: used };
   }
   if (Date.now() - new Date(config.warning_sent_at).getTime() < 3600000) {
     return { waiting_for_warning_window: true, used_bytes: used };
@@ -163,7 +225,7 @@ async function scheduledCleanup() {
       warning_sent_at: null, uploads_paused: false, updated_at: new Date().toISOString(),
     }).eq("id", true);
   }
-  return { ...result, used_after_bytes: after };
+  return { ...expired, ...result, used_after_bytes: after };
 }
 
 async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFraction?: number) {
@@ -186,8 +248,8 @@ async function cleanupOldest(requiredBytes?: number, configuredMinimumKeepFracti
   }
   const protectedIds = new Set<string>();
   let protectedBytes = 0;
-  // Nunca bajar del 40 % de la cuota remota acordado para Audiochat.
-  const minimumKeepFraction = Math.max(0.40, Math.min(0.95, configuredMinimumKeepFraction ?? 0.40));
+  // Para fotos, vídeos y documentos se reserva como mínimo el 20 % de la cuota remota.
+  const minimumKeepFraction = Math.max(0.20, Math.min(0.95, configuredMinimumKeepFraction ?? 0.20));
   const { data: cleanupConfig, error: cleanupConfigError } = await admin.from("media_config")
     .select("quota_bytes").eq("id", true).single();
   if (cleanupConfigError) throw cleanupConfigError;
