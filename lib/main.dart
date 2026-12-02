@@ -939,9 +939,13 @@ Future<void> _pumpDownloads() async {
 
 Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
-  if (await dst.exists() && await dst.length() > 0) {
-    localIds.add(id);
-    return;
+  if (await dst.exists()) {
+    if (await dst.length() > 0) {
+      localIds.add(id);
+      return;
+    }
+    // Solo se retira un archivo vacío/incompleto; nunca una copia descargada.
+    await dst.delete();
   }
   final part = File('${dst.path}.part');
   final client = HttpClient();
