@@ -1476,7 +1476,7 @@ Future<bool> importBackup() async {
         if (!await target.exists()) await f.copy(target.path);
       }
     }
-    await loadLocalIds();
+    await loadLocalIds().timeout(const Duration(seconds: 20));
     return true;
   } finally {
     try {
@@ -1486,11 +1486,70 @@ Future<bool> importBackup() async {
   }
 }
 
+final ValueNotifier<bool> _startupReady = ValueNotifier<bool>(false);
+final ValueNotifier<String?> _startupError = ValueNotifier<String?>(null);
+
+class StartupGate extends StatelessWidget {
+  const StartupGate({super.key});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: _startupReady,
+    builder: (context, ready, _) {
+      if (ready) return const App();
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          backgroundColor: const Color(0xFF101010),
+          body: SafeArea(
+            child: Center(
+              child: ValueListenableBuilder<String?>(
+                valueListenable: _startupError,
+                builder: (context, error, _) => Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.graphic_eq, size: 64),
+                      const SizedBox(height: 18),
+                      const Text('Audiochat', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 12),
+                      if (error == null) ...[
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 14),
+                        const Text('Preparando la aplicación…'),
+                      ] else
+                        Text(error, textAlign: TextAlign.center),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Mostrar una primera pantalla Flutter inmediatamente: el splash nativo
+  // no debe quedarse visible mientras se inicializan servicios opcionales.
+  runApp(const StartupGate());
+  try {
+    await _initializeAudiochat();
+  } catch (error, stack) {
+    debugPrint('Audiochat: error durante el arranque: $error\\n$stack');
+    _startupError.value = 'No se pudo completar el inicio. Cierra y vuelve a abrir la aplicación. Detalle: $error';
+  }
+}
+
+Future<void> _initializeAudiochat() async {
   // Whisper Tiny se prepara bajo demanda al pulsar «Transcribir».
   // Así el modelo de 77,7 MB no consume I/O durante el arranque normal.
-  prefs = await SharedPreferences.getInstance();
+  prefs = await SharedPreferences.getInstance().timeout(const Duration(seconds: 20));
   final savedUpdateVersion = prefs.getInt('available_update_version');
   if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
     _availableUpdateVersion.value = savedUpdateVersion;
@@ -1528,7 +1587,10 @@ Future<void> main() async {
   // Limpia la URL por si se copió con algo extra (/rest/v1/, barra final, espacios)
   final u = Uri.parse(_supabaseUrl.trim());
   final cleanUrl = u.host.isEmpty ? _supabaseUrl.trim() : '${u.scheme}://${u.host}';
-  await Supabase.initialize(url: cleanUrl, anonKey: _supabaseKey.trim());
+  await Supabase.initialize(url: cleanUrl, anonKey: _supabaseKey.trim()).timeout(const Duration(seconds: 20));
+  // La interfaz principal ya dispone de preferencias, rutas locales y Supabase.
+  // Firebase y las notificaciones continúan inicializándose sin bloquear el primer render.
+  _startupReady.value = true;
   try {
     await Firebase.initializeApp();
     FirebaseMessaging.onBackgroundMessage(audiochatFirebaseMessagingBackgroundHandler);
@@ -1635,7 +1697,6 @@ Future<void> main() async {
     }
     unawaited(registerCurrentDeviceForPush());
   }
-  runApp(const App());
 }
 
 class App extends StatefulWidget {
