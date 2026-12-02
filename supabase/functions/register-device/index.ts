@@ -58,10 +58,59 @@ Deno.serve(async (req) => {
       if (action === "claim") {
         return Response.json({ error: "Sign in to claim this account" }, { status: 401, headers: corsHeaders });
       }
-      const { data: slot, error: slotError } = await admin.from("room_device_slots")
+      let { data: slot, error: slotError } = await admin.from("room_device_slots")
         .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
       if (slotError) throw slotError;
-      if (!slot) return Response.json({ error: "Device is not one of the two registered phones" }, { status: 403, headers: corsHeaders });
+      if (!slot) {
+        // Si se borraron los datos o se reinstaló, el device_id cambia.
+        // Recuperar el puesto solo por nombre exacto y si hay una única coincidencia.
+        const requestedName = participant_name.trim().toLocaleLowerCase();
+        if (!requestedName) {
+          return Response.json({ error: "Participant name is required to recover this device" }, { status: 403, headers: corsHeaders });
+        }
+        const { data: members, error: membersError } = await admin.from("room_members")
+          .select("slot,device_id,user_id,participant_name").eq("room", room);
+        if (membersError) throw membersError;
+        const matches = (members ?? []).filter((member) =>
+          (member.participant_name ?? "").trim().toLocaleLowerCase() === requestedName
+        );
+        if (matches.length !== 1) {
+          return Response.json({ error: matches.length > 1
+            ? "Participant name is ambiguous"
+            : "No existing participant slot matches this name" }, { status: 403, headers: corsHeaders });
+        }
+        const previousDeviceId = matches[0].device_id as string;
+        const now = new Date().toISOString();
+        // Obligar al dispositivo recién instalado a descargar de nuevo sus audios
+        // antes de que la limpieza remota pueda considerarlos confirmados.
+        const { error: ackError } = await admin.from("message_download_acks")
+          .delete().eq("room", room).eq("device_id", previousDeviceId);
+        if (ackError) throw ackError;
+        const { error: slotMoveError } = await admin.from("room_device_slots")
+          .update({ device_id }).eq("room", room).eq("device_id", previousDeviceId);
+        if (slotMoveError) throw slotMoveError;
+        const { error: memberMoveError } = await admin.from("room_members")
+          .update({ device_id, updated_at: now }).eq("room", room).eq("device_id", previousDeviceId);
+        if (memberMoveError) throw memberMoveError;
+        const memberUserId = matches[0].user_id as string | null;
+        if (memberUserId) {
+          const { error: authorError } = await admin.from("messages")
+            .update({ sender_user_id: memberUserId }).eq("room", room)
+            .eq("sender_id", previousDeviceId).is("sender_user_id", null);
+          if (authorError) throw authorError;
+          const { error: requestAuthorError } = await admin.from("audio_requests")
+            .update({ requester_user_id: memberUserId }).eq("room", room)
+            .eq("requester_id", previousDeviceId).is("requester_user_id", null);
+          if (requestAuthorError) throw requestAuthorError;
+        }
+        await admin.from("push_tokens").delete()
+          .eq("room", room).eq("device_id", previousDeviceId);
+        const { data: recoveredSlot, error: recoveredSlotError } = await admin.from("room_device_slots")
+          .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
+        if (recoveredSlotError) throw recoveredSlotError;
+        slot = recoveredSlot;
+        if (!slot) return Response.json({ error: "Could not recover the participant slot" }, { status: 409, headers: corsHeaders });
+      }
 
       if (action === "unregister") {
         const { error } = await admin.from("push_tokens")
