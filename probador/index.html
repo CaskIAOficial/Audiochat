@@ -37,10 +37,9 @@
   <input id="url" placeholder="https://xxxx.supabase.co" autocapitalize="off" autocorrect="off">
   <label for="key">Clave pública (publishable / anon)</label>
   <input id="key" placeholder="sb_publishable_..." autocapitalize="off" autocorrect="off">
-  <label for="email">Correo de la cuenta autorizada (por ejemplo, la de tu amigo)</label>
-  <input id="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off">
-  <label for="password">Contraseña de esa cuenta</label>
-  <input id="password" type="password" autocomplete="current-password">
+  <label for="device">Identificador del dispositivo registrado en tu móvil</label>
+  <input id="device" placeholder="ID de dispositivo de Audiochat" autocapitalize="off" autocorrect="off">
+  <p class="s">El probador usa el acceso antiguo de Audiochat (código de sala y dispositivo registrado). No necesita correo ni contraseña.</p>
   <label for="room">Código de sala (el mismo de la app)</label>
   <input id="room" autocapitalize="off" autocorrect="off">
   <label for="name">Nombre del amigo de prueba</label>
@@ -70,13 +69,13 @@
 <script>
 const $ = id => document.getElementById(id);
 const store = {get:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-['url','key','room','name'].forEach(k=>{const v=store.get('p_'+k); if(v) $(k).value=v;});
-let base, key, room, name, timer, topicId, accessToken='';
-const sid = store.get('p_sid') || ('web-' + Math.random().toString(36).slice(2,10)); store.set('p_sid', sid);
+['url','key','room','name','device'].forEach(k=>{const v=store.get('p_'+k); if(v) $(k).value=v;});
+let base, key, room, name, timer, topicId;
+let sid = store.get('p_device') || ''; 
 
 const status = (t, c) => { $('st').textContent = t; $('st').className = c||''; };
 const uuid = () => crypto.randomUUID();
-const hdr = (extra) => Object.assign({apikey:key, Authorization:'Bearer '+(accessToken||key)}, extra||{});
+const hdr = (extra) => Object.assign({apikey:key, Authorization:'Bearer '+key}, extra||{});
 
 async function api(path, opt){
   const r = await fetch(base+path, opt);
@@ -87,19 +86,12 @@ async function api(path, opt){
 $('go').onclick = async () => {
   base = $('url').value.trim().replace(/^(https?:\/\/[^\/]+).*$/, '$1');
   key = $('key').value.trim(); room = $('room').value.trim().toLowerCase(); name = $('name').value.trim() || 'Amigo de prueba';
-  const email = $('email').value.trim().toLowerCase(), password = $('password').value;
-  if(!base || !key || room.length < 4 || !email || !password){ alert('Rellena URL, clave, correo, contraseña y código de sala'); return; }
+  sid = $('device').value.trim();
+  if(!base || !key || room.length < 4 || !sid){ alert('Rellena URL, clave pública, código de sala e identificador del dispositivo'); return; }
   ['url','key','room','name'].forEach(k=>store.set('p_'+k, $(k).value.trim()));
+  store.set('p_device',sid);
   try{
-    status('Iniciando sesión…');
-    const login = await fetch(base+'/auth/v1/token?grant_type=password', {
-      method:'POST',
-      headers:{apikey:key,'Content-Type':'application/json'},
-      body:JSON.stringify({email,password})
-    });
-    const auth = await login.json();
-    if(!login.ok || !auth.access_token) throw new Error(auth.msg || auth.message || 'Correo o contraseña incorrectos');
-    accessToken = auth.access_token;
+    status('Conectando con el dispositivo registrado…');
     const t = await (await api('/rest/v1/topics?select=id,name,emoji&room=eq.'+encodeURIComponent(room)+'&order=created_at', {headers:hdr()})).json();
     $('topic').innerHTML = t.map(x=>`<option value="${x.id}">${x.emoji||''} ${x.name}</option>`).join('');
     if(!t.length){ alert('No hay temas en esa sala. Revisa el código.'); return; }
@@ -189,7 +181,7 @@ $('send').onclick = async () => {
 
 async function sendTestAlert(alertType, buttonId){
   const button=$(buttonId);
-  if(!accessToken){status('La sesión web no está iniciada. Vuelve a conectar con el correo y la contraseña de una cuenta participante.','err');return;}
+  if(!sid){status('Falta el identificador del dispositivo registrado.','err');return;}
   if(!topicId){status('Selecciona primero un tema.','err');return;}
   button.disabled=true;
   const selfTest=$('selfTest').checked;
