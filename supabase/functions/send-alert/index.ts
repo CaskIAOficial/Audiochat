@@ -43,8 +43,15 @@ Deno.serve(async (req) => {
     const senderId = String(body.sender_id ?? "");
     const senderName = String(body.sender_name ?? "Alguien").trim().slice(0, 60);
     const alertType = String(body.alert_type ?? "");
+    if (room !== "pinga") return Response.json({ error: "Invalid room" }, { status: 400, headers: cors });
+    if (alertType === "list_devices") {
+      const { data: slots, error: slotsError } = await supabase.from("room_device_slots")
+        .select("slot,device_id").eq("room", room).order("slot");
+      if (slotsError) throw slotsError;
+      return Response.json({ devices: (slots ?? []).map((d) => ({ slot: d.slot, device_id: d.device_id })) }, { headers: cors });
+    }
     const testSelf = body.test_self === true;
-    if (room !== "pinga" || !topicId || !senderId || !senderName ||
+    if (!topicId || !senderId || !senderName ||
       !["message", "important", "topic_important", "buzz"].includes(alertType)) {
       return Response.json({ error: "Invalid alert payload" }, { status: 400, headers: cors });
     }
@@ -58,9 +65,6 @@ Deno.serve(async (req) => {
 
     let member: { device_id: string } | null = null;
     let identityKey = "";
-    if (testSelf && legacyCall) {
-      return Response.json({ error: "Individual alert tests require an authenticated participant account" }, { status: 401, headers: cors });
-    }
     if (legacyCall) {
       // Compatibilidad temporal con v83: solo acepta los dos dispositivos ya registrados.
       const { data: legacyDevice, error: legacyError } = await supabase.from("room_device_slots")
