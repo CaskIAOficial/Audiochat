@@ -332,9 +332,23 @@ Deno.serve(async (req: Request) => {
         const { data: candidates, error: candidatesError } = await admin.from("media_devices")
           .select("device_id,participant_name").eq("room_hash", roomHash);
         if (candidatesError) throw candidatesError;
-        const matches = (candidates ?? []).filter((row) =>
-          (row.participant_name ?? "").trim().toLocaleLowerCase() === requestedName
-        );
+        const matches = [];
+        for (const row of candidates ?? []) {
+          let savedName = (row.participant_name ?? "").trim().toLocaleLowerCase();
+          // En instalaciones antiguas el nombre puede estar guardado solo
+          // en los metadatos de los archivos enviados por ese dispositivo.
+          if (!savedName) {
+            const { data: oldMedia, error: oldMediaError } = await admin.from("media_items")
+              .select("sender_name").eq("room_hash", roomHash)
+              .eq("sender_device_id", row.device_id).not("sender_name", "is", null);
+            if (oldMediaError) throw oldMediaError;
+            const names = [...new Set((oldMedia ?? []).map((item) =>
+              (item.sender_name ?? "").trim().toLocaleLowerCase()
+            ).filter(Boolean))];
+            if (names.length === 1) savedName = names[0];
+          }
+          if (savedName === requestedName) matches.push(row);
+        }
         if (matches.length !== 1) {
           return json({ error: matches.length > 1
             ? "El nombre aparece en más de un dispositivo; no se puede recuperar de forma segura."
@@ -345,7 +359,7 @@ Deno.serve(async (req: Request) => {
         await admin.from("media_download_acks").delete()
           .eq("room_hash", roomHash).eq("device_id", previousId);
         const { error: moveDeviceError } = await admin.from("media_devices")
-          .update({ device_id: deviceId, last_seen_at: new Date().toISOString() })
+          .update({ device_id: deviceId, participant_name: participantName.trim().slice(0, 80), last_seen_at: new Date().toISOString() })
           .eq("room_hash", roomHash).eq("device_id", previousId);
         if (moveDeviceError) throw moveDeviceError;
       } else {
