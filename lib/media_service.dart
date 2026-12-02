@@ -334,6 +334,7 @@ class MediaService {
     try {
       final mime = item['mime_type'] as String;
       final file = await localFile(id, mime);
+      final retryAllowed = await _downloadRetryAllowed(id);
     if (await file.exists() && await file.length() > 0) {
       // Si el archivo ya estaba en el almacenamiento privado de Audiochat,
       // también lo publicamos en la galería al actualizar a esta versión.
