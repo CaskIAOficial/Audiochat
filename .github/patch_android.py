@@ -54,6 +54,29 @@ else:
 g.write_text(s, encoding="utf-8")
 print("Android ajustado:", g)
 
+# 2c) Conserva la firma genérica que Gson necesita al leer la caché de
+# notificaciones programadas. R8 la estaba eliminando en el APK release,
+# provocando "Missing type parameter" dentro de loadScheduledNotifications().
+proguard = root / "proguard-rules.pro"
+proguard.write_text("""-keepattributes Signature
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+""", encoding="utf-8")
+
+s = g.read_text(encoding="utf-8")
+if "proguard-rules.pro" not in s:
+    if is_kts:
+        pattern = r"(buildTypes\s*\{\s*release\s*\{)"
+        rule = r'\1\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")'
+    else:
+        pattern = r"(buildTypes\s*\{\s*release\s*\{)"
+        rule = r"\1\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'"
+    s, count = re.subn(pattern, rule, s, count=1)
+    if count != 1:
+        sys.exit("No se pudo asociar proguard-rules.pro al build release")
+    g.write_text(s, encoding="utf-8")
+print("Reglas R8/Gson instaladas:", proguard)
+
 # 2b) Activa Google Services para que Firebase Messaging lea google-services.json.
 settings_kts = pathlib.Path("android/settings.gradle.kts")
 settings_groovy = pathlib.Path("android/settings.gradle")
