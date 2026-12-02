@@ -358,11 +358,13 @@ class MediaService {
       } catch (_) {
         // La descarga y el chat siguen funcionando aunque la galería falle.
       }
-      if (_acknowledged.add(id)) {
+      if (retryAllowed && !_acknowledged.contains(id)) {
         try {
           await _request(action: 'ack', room: room, deviceId: deviceId, mediaId: id);
+          _acknowledged.add(id);
+          await _clearDownloadFailure(id);
         } catch (_) {
-          _acknowledged.remove(id);
+          await _recordDownloadFailure(id);
           rethrow;
         }
       }
@@ -370,6 +372,7 @@ class MediaService {
     }
     final url = item['signed_url'] as String?;
     if (url == null || url.isEmpty || item['remote_deleted_at'] != null) return false;
+    if (!retryAllowed) return false;
 
     final client = HttpClient();
     final part = File('${file.path}.part');
