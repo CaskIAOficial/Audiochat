@@ -71,7 +71,10 @@ const $ = id => document.getElementById(id);
 const store = {get:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 ['url','key','room','name','device'].forEach(k=>{const v=store.get('p_'+k); if(v) $(k).value=v;});
 let base, key, room, name, timer, topicId;
-let sid = store.get('p_device') || '';\nlet ownDeviceId = '';\nlet virtualThird = false;\nlet roomDevices = []; 
+let sid = store.get('p_device') || '';
+let ownDeviceId = '';
+let virtualThird = false;
+let roomDevices = []; 
 
 const status = (t, c) => { $('st').textContent = t; $('st').className = c||''; };
 const uuid = () => crypto.randomUUID();
@@ -109,7 +112,16 @@ $('go').onclick = async () => {
     status('Conectado', 'ok');
   }catch(e){ alert('No se pudo conectar: '+e.message); }
 };
-$('device').onchange = () => {\n  const selected = $('device').value;\n  if(selected === '__virtual_mobile_3__'){\n    if(!ownDeviceId || !roomDevices.some(d=>d.device_id===ownDeviceId)){ status('Selecciona primero cuál es tu móvil real.','err'); $('device').value=roomDevices[0]?.device_id||''; return; }\n    const other = roomDevices.find(d=>d.device_id!==ownDeviceId);\n    if(!other){ status('No hay un segundo participante registrado para simular.','err'); $('device').value=ownDeviceId; return; }\n    sid = other.device_id; virtualThird = true;\n    status('Móvil 3 simulado: enviarás como la otra persona y las pruebas llegarán a tu móvil real.','ok');\n  } else { ownDeviceId=selected; sid=selected; virtualThird=false; store.set('p_device',selected); status('Móvil real seleccionado.','ok'); }\n};
+$('device').onchange = () => {
+  const selected = $('device').value;
+  if(selected === '__virtual_mobile_3__'){
+    if(!ownDeviceId || !roomDevices.some(d=>d.device_id===ownDeviceId)){ status('Selecciona primero cuál es tu móvil real.','err'); $('device').value=roomDevices[0]?.device_id||''; return; }
+    const other = roomDevices.find(d=>d.device_id!==ownDeviceId);
+    if(!other){ status('No hay un segundo participante registrado para simular.','err'); $('device').value=ownDeviceId; return; }
+    sid = other.device_id; virtualThird = true;
+    status('Móvil 3 simulado: enviarás como la otra persona y las pruebas llegarán a tu móvil real.','ok');
+  } else { ownDeviceId=selected; sid=selected; virtualThird=false; store.set('p_device',selected); status('Móvil real seleccionado.','ok'); }
+};
 $('topic').onchange = () => { topicId = $('topic').value; $('log').innerHTML=''; poll(); };
 
 async function markImportant(messageId, preview){
