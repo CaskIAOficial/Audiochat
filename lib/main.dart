@@ -3001,7 +3001,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            '$when · los audios se borran del servidor a los ${widget.retention} días',
+            '$when · los audios se borran del servidor a los ${widget.retention} días. Se protege el 40 % más reciente y la limpieza por espacio empieza al 90 %.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
@@ -3042,7 +3042,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 5),
                   const Text(
-                    'Limpieza automática al 90 % · solo se eliminan copias de la nube; las del móvil se conservan.',
+                    'Aviso al 90 %; después se elimina aproximadamente la mitad de los archivos más antiguos, sin bajar del 40 % reservado. Solo se limpian archivos confirmados en los dos móviles. No caducan a los 20 días y nunca se borran las copias locales.',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ],
