@@ -1559,6 +1559,23 @@ Future<void> _initializeAudiochat() async {
   }
   // Un proceso nuevo significa que la app se cerró por completo: no restaurar
   // el último tema ni reanudar automáticamente el audio de la sesión anterior.
+  // El plugin debe inicializarse antes de llamar a cancel(): en Android,
+  // cancel() consulta las notificaciones programadas y puede fallar si no está inicializado.
+  await notifier.initialize(
+    const InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+    ),
+    onDidReceiveNotificationResponse: (response) {
+      if (response.actionId?.startsWith('player_') == true) {
+        unawaited(_handlePlayerNotificationAction(response.actionId!));
+        return;
+      }
+      final topicId = response.payload?.trim();
+      if (topicId != null && topicId.isNotEmpty) {
+        _pendingNotificationTopicId = topicId;
+      }
+    },
+  );
   await _clearSavedPlayback();
   await notifier.cancel(_playerNotificationId);
   // Persistencia global: sigue registrando la posición mientras la app permanece viva.
@@ -1607,21 +1624,6 @@ Future<void> _initializeAudiochat() async {
   unawaited(flushOutbox());
   loadReceipts(); // avisos de visto/escuchado pendientes
   unawaited(flushReceipts());
-  await notifier.initialize(
-    const InitializationSettings(
-      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-    ),
-    onDidReceiveNotificationResponse: (response) {
-      if (response.actionId?.startsWith('player_') == true) {
-        unawaited(_handlePlayerNotificationAction(response.actionId!));
-        return;
-      }
-      final topicId = response.payload?.trim();
-      if (topicId != null && topicId.isNotEmpty) {
-        _pendingNotificationTopicId = topicId;
-      }
-    },
-  );
   // Recupera también el toque de una notificación local que abrió la app en frío.
   final localLaunch = await notifier.getNotificationAppLaunchDetails();
   final localPayload = localLaunch?.notificationResponse?.payload?.trim();
