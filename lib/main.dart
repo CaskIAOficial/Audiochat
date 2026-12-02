@@ -1135,6 +1135,8 @@ Map<String, dynamic> _outboxAsMessage(Map<String, dynamic> o, {required bool pen
       'topic_id': o['topicId'],
       'sender_id': deviceId,
       'sender_name': o['senderName'],
+      if (sb.auth.currentUser?.id != null)
+        'sender_user_id': sb.auth.currentUser!.id,
       'kind': o['kind'],
       'body': o['body'],
       'audio_url': o['audioUrl'],
@@ -2481,7 +2483,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           !seen.contains(m['id']) &&
           !_wasNotifiedByPush(m['id'].toString()))) {
         if ((!_firebaseReady || _appInForeground) &&
-            m['sender_id'] != deviceId &&
+            !isMineMessage(m) &&
             m['topic_id'] != openTopicId &&
             m['important'] != true &&
             !topics.any((t) => t['id'] == m['topic_id'] && isImportantTopic(t))) {
@@ -2518,7 +2520,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final isSpecial = m['important'] == true ||
             (topicRows.isNotEmpty && isImportantTopic(topicRows.first));
         if (isSpecial &&
-            m['sender_id'] != deviceId &&
+            !isMineMessage(m) &&
             !_impSeen.contains(mid) &&
             !_wasNotifiedByPush(mid)) {
           _impSeen.add(mid);
@@ -2816,7 +2818,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final last = msgs.isEmpty ? null : msgs.last;
                 final preview = last == null
                     ? 'Sin mensajes todavía'
-                    : '${last['sender_id'] == deviceId ? 'Tú' : last['sender_name']}: '
+                    : '${isMineMessage(last) ? 'Tú' : last['sender_name']}: '
                         '${last['kind'] == 'audio' ? '🎤 Audio' : last['body'] ?? ''}';
                 final (level, alertText) = topicAlert(t, msgs);
                 final avatar = CircleAvatar(
@@ -4342,6 +4344,8 @@ String quoteText(Map<String, dynamic> m) {
         'topic_id': topicId,
         'sender_id': deviceId,
         'sender_name': myName,
+        if (sb.auth.currentUser?.id != null)
+          'sender_user_id': sb.auth.currentUser!.id,
         'alert_type': 'buzz',
       });
       if (result.status < 200 || result.status >= 300) {
@@ -4410,7 +4414,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            m['sender_id'] != deviceId)
+            !isMineMessage(m))
         .map((m) => m['id'] as String)
         .toList();
     if (ids.isEmpty) return;
@@ -4542,7 +4546,7 @@ String quoteText(Map<String, dynamic> m) {
     final matches = msgs.where((m) => selected.contains(m['id']));
     if (matches.isEmpty) return;
     final message = matches.first;
-    if (message['sender_id'] != deviceId || message['kind'] != 'text') {
+    if (!isMineMessage(message) || message['kind'] != 'text') {
       snack(context, 'Solo puedes editar tus propios mensajes de texto');
       return;
     }
@@ -4608,7 +4612,7 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _toggleImportant() async {
     final mine = msgs
-        .where((m) => selected.contains(m['id']) && m['sender_id'] == deviceId)
+        .where((m) => selected.contains(m['id']) && isMineMessage(m))
         .toList();
     if (mine.isEmpty) {
       snack(context, 'Solo puedes marcar como importantes tus propios mensajes');
@@ -4731,7 +4735,7 @@ String quoteText(Map<String, dynamic> m) {
                     }),
                     title: Text(
                       '🎤 ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)} · '
-                      '${m['sender_id'] == deviceId ? 'Tú' : m['sender_name']}',
+                      '${isMineMessage(m) ? 'Tú' : m['sender_name']}',
                     ),
                     subtitle: Text(() {
                       final t = DateTime.parse(m['created_at'] as String).toLocal();
@@ -4943,7 +4947,7 @@ String quoteText(Map<String, dynamic> m) {
   /// Franja "Respondiendo a…" encima de la caja de escribir.
   Widget _replyStrip() {
     final r = replyTo!;
-    final who = r['sender_id'] == deviceId ? 'Tú' : '${r['sender_name']}';
+    final who = isMineMessage(r) ? 'Tú' : '${r['sender_name']}';
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
@@ -5163,7 +5167,7 @@ String quoteText(Map<String, dynamic> m) {
         .where((m) =>
             selected.contains(m['id']) &&
             m['kind'] == 'audio' &&
-            m['sender_id'] != deviceId)
+            !isMineMessage(m))
         .map((m) => m['id'] as String)
         .toList();
     return PopScope(
