@@ -54,7 +54,15 @@
   <div id="log"></div>
   <div class="row"><input id="txt" placeholder="Escribe un mensaje"><button id="send" style="flex:0 0 90px;margin:0">Enviar</button></div>
   <label class="inlineCheck"><input id="important" type="checkbox"> Marcar el mensaje como MUY IMPORTANTE</label>
-  <button id="buzz" type="button" class="sec">‼️ Enviar ZUMBADOR a este tema</button>
+  <label class="inlineCheck"><input id="selfTest" type="checkbox" checked> Modo prueba individual: recibir las alertas en mi propio móvil, sin necesitar al otro participante</label>
+  <div class="row">
+    <button id="alertNormal" type="button" class="sec">🔔 Alerta normal</button>
+    <button id="alertTopic" type="button" class="sec">❗ Tema Importante</button>
+  </div>
+  <div class="row">
+    <button id="alertImportant" type="button" class="sec">🚨 Muy importante</button>
+    <button id="buzz" type="button">‼️ Zumbador</button>
+  </div>
   <button id="rec" type="button">🎙 Iniciar grabación</button>
   <div id="st"></div>
 </div>
@@ -179,17 +187,33 @@ $('send').onclick = async () => {
   }catch(e){ status('Error: '+e.message,'err'); }
 };
 
-async function sendBuzzer(){
-  $('buzz').disabled=true;
+async function sendTestAlert(alertType, buttonId){
+  const button=$(buttonId);
+  if(!accessToken){status('La sesión web no está iniciada. Vuelve a conectar con el correo y la contraseña de una cuenta participante.','err');return;}
+  if(!topicId){status('Selecciona primero un tema.','err');return;}
+  button.disabled=true;
+  const selfTest=$('selfTest').checked;
+  const labels={message:'alerta normal',topic_important:'aviso del tema Importante',important:'aviso MUY IMPORTANTE',buzz:'zumbador'};
   try{
+    status('Enviando '+labels[alertType]+'…');
     const r=await api('/functions/v1/send-alert',{method:'POST',headers:hdr({'Content-Type':'application/json'}),
-      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:'buzz'})});
+      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:alertType,test_self:selfTest})});
     const result=await r.json();
-    status(result.throttled?'Espera unos segundos antes de repetir el zumbador':'Zumbador enviado','ok');
-  }catch(e){status('Error al enviar zumbador: '+e.message,'err');}
-  finally{$('buzz').disabled=false;}
+    if(result.throttled){status('Espera 8 segundos antes de repetir esta alerta.','err');return;}
+    if(!result.sent){
+      status(selfTest
+        ? 'No se ha enviado: esta cuenta no tiene un móvil registrado con notificaciones activas.'
+        : 'No se ha enviado: el otro participante no tiene un móvil registrado con notificaciones activas.','err');
+      return;
+    }
+    status('✓ '+labels[alertType]+' enviado correctamente a '+(selfTest?'tu propio móvil':'el otro móvil')+'.','ok');
+  }catch(e){status('Error al enviar '+labels[alertType]+': '+e.message,'err');}
+  finally{button.disabled=false;}
 }
-$('buzz').onclick=sendBuzzer;
+$('alertNormal').onclick=()=>sendTestAlert('message','alertNormal');
+$('alertTopic').onclick=()=>sendTestAlert('topic_important','alertTopic');
+$('alertImportant').onclick=()=>sendTestAlert('important','alertImportant');
+$('buzz').onclick=()=>sendTestAlert('buzz','buzz');
 
 // Grabación con el micrófono del navegador
 let mr, chunks=[], t0=0, stream, recording=false, starting=false, uploading=false;
