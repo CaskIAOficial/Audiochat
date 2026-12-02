@@ -43,7 +43,9 @@ Deno.serve(async (req) => {
     const senderId = String(body.sender_id ?? "");
     const senderName = String(body.sender_name ?? "Alguien").trim().slice(0, 60);
     const alertType = String(body.alert_type ?? "");
-    if (room !== "pinga" || !topicId || !senderId || !senderName || !["important", "buzz"].includes(alertType)) {
+    const testSelf = body.test_self === true;
+    if (room !== "pinga" || !topicId || !senderId || !senderName ||
+      !["message", "important", "topic_important", "buzz"].includes(alertType)) {
       return Response.json({ error: "Invalid alert payload" }, { status: 400, headers: cors });
     }
 
@@ -56,6 +58,9 @@ Deno.serve(async (req) => {
 
     let member: { device_id: string } | null = null;
     let identityKey = "";
+    if (testSelf && legacyCall) {
+      return Response.json({ error: "Individual alert tests require an authenticated participant account" }, { status: 401, headers: cors });
+    }
     if (legacyCall) {
       // Compatibilidad temporal con v83: solo acepta los dos dispositivos ya registrados.
       const { data: legacyDevice, error: legacyError } = await supabase.from("room_device_slots")
@@ -94,7 +99,8 @@ Deno.serve(async (req) => {
       .select("device_id,token").eq("room", room);
     if (error) throw error;
     const recipients = (devices ?? []).filter((d) =>
-      d.device_id !== member.device_id && typeof d.token === "string" && d.token.length > 0
+      (testSelf ? d.device_id === member.device_id : d.device_id !== member.device_id) &&
+      typeof d.token === "string" && d.token.length > 0
     );
     if (!recipients.length) return Response.json({ sent: 0 }, { headers: cors });
 
@@ -103,10 +109,20 @@ Deno.serve(async (req) => {
     const sa = JSON.parse(raw);
     const firebaseToken = await firebaseAccessToken(sa);
     const alertId = crypto.randomUUID();
-    const title = alertType === "buzz" ? "‼️ ZUMBADOR · " + topicName : "❗ MUY IMPORTANTE · " + topicName;
+    const title = alertType === "buzz"
+      ? "‼️ ZUMBADOR · " + topicName
+      : alertType === "message"
+        ? topicName
+        : alertType === "topic_important"
+          ? "❗ IMPORTANTE · " + topicName
+          : "🚨 MUY IMPORTANTE · " + topicName;
     const notificationBody = alertType === "buzz"
       ? senderName + " te está llamando. Entra en este tema ahora."
-      : (senderName + ": " + String(body.message_preview ?? "Te ha enviado un mensaje marcado como muy importante.")).slice(0, 180);
+      : alertType === "message"
+        ? senderName + ": Esta es una notificación normal de prueba."
+        : alertType === "topic_important"
+          ? senderName + ": Aviso de prueba del tema Importante."
+          : (senderName + ": " + String(body.message_preview ?? "Te ha enviado un mensaje marcado como muy importante.")).slice(0, 180);
     let sent = 0;
     for (const device of recipients) {
       const response = await fetch("https://fcm.googleapis.com/v1/projects/" + sa.project_id + "/messages:send", {
@@ -115,7 +131,8 @@ Deno.serve(async (req) => {
         body: JSON.stringify({ message: {
           token: device.token,
           data: { alert_type: alertType, alert_id: alertId, room, topic_id: topicId,
-            topic_name: topicName, notification_title: title, notification_body: notificationBody },
+            topic_name: topicName, notification_title: title, notification_body: notificationBody,
+            test_self: testSelf ? "true" : "false" },
           android: { priority: "HIGH" },
         } }),
       });
@@ -128,7 +145,7 @@ Deno.serve(async (req) => {
         console.error("FCM alert send failed:", response.status, errorText);
       }
     }
-    return Response.json({ sent, alert_id: alertId }, { headers: cors });
+    return Response.json({ sent, target: testSelf ? "self" : "other", alert_id: alertId }, { headers: cors });
   } catch (error) {
     console.error("send-alert:", error);
     return Response.json({ error: "Alert delivery failed" }, { status: 500, headers: cors });
