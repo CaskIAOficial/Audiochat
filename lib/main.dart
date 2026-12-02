@@ -1488,10 +1488,8 @@ Future<bool> importBackup() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Extrae el modelo incluido en el APK en segundo plano; no requiere Internet.
-  unawaited(_ensureWhisperTinyModel().catchError((Object e) {
-    debugPrint('Audiochat: no se pudo preparar Whisper Tiny incluido: $e');
-  }));
+  // Whisper Tiny se prepara bajo demanda al pulsar «Transcribir».
+  // Así el modelo de 77,7 MB no consume I/O durante el arranque normal.
   prefs = await SharedPreferences.getInstance();
   final savedUpdateVersion = prefs.getInt('available_update_version');
   if (savedUpdateVersion != null && savedUpdateVersion > _buildNumber) {
