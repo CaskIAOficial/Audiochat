@@ -103,8 +103,15 @@ Deno.serve(async (req) => {
     const { data: devices, error } = await supabase.from("push_tokens")
       .select("device_id,token").eq("room", room);
     if (error) throw error;
+    if (requestedTestTarget) {
+      const { data: targetSlot, error: targetError } = await supabase.from("room_device_slots")
+        .select("device_id").eq("room", room).eq("device_id", requestedTestTarget).maybeSingle();
+      if (targetError) throw targetError;
+      if (!targetSlot) return Response.json({ error: "Unregistered test target" }, { status: 403, headers: cors });
+    }
+    const targetDeviceId = requestedTestTarget || member.device_id;
     const recipients = (devices ?? []).filter((d) =>
-      (testSelf ? d.device_id === member.device_id : d.device_id !== member.device_id) &&
+      (testSelf ? d.device_id === targetDeviceId : d.device_id !== member.device_id) &&
       typeof d.token === "string" && d.token.length > 0
     );
     if (!recipients.length) return Response.json({ sent: 0 }, { headers: cors });
