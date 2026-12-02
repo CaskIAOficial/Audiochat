@@ -71,7 +71,7 @@ const $ = id => document.getElementById(id);
 const store = {get:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 ['url','key','room','name','device'].forEach(k=>{const v=store.get('p_'+k); if(v) $(k).value=v;});
 let base, key, room, name, timer, topicId;
-let sid = store.get('p_device') || ''; 
+let sid = store.get('p_device') || '';\nlet ownDeviceId = '';\nlet virtualThird = false;\nlet roomDevices = []; 
 
 const status = (t, c) => { $('st').textContent = t; $('st').className = c||''; };
 const uuid = () => crypto.randomUUID();
@@ -93,9 +93,14 @@ $('go').onclick = async () => {
     status('Buscando los dos dispositivos registrados…');
     const listed = await (await api('/functions/v1/send-alert', {method:'POST',headers:hdr({'Content-Type':'application/json'}),body:JSON.stringify({room,alert_type:'list_devices'})})).json();
     const devices = listed.devices || [];
-    $('device').innerHTML = devices.map(d=>`<option value="${d.device_id}">Móvil ${d.slot} · ${d.device_id.slice(0,8)}</option>`).join('');
+    roomDevices = devices;
     if(!devices.length) throw new Error('No hay móviles registrados en esta sala. Abre Audiochat en tu móvil y vuelve a intentarlo.');
-    sid = $('device').value;
+    $('device').innerHTML = devices.map(d=>`<option value="${d.device_id}">Móvil ${d.slot} · Dispositivo real</option>`).join('') + '<option value="__virtual_mobile_3__">Móvil 3 · Prueba simulada (la otra persona)</option>';
+    const savedDevice = store.get('p_device');
+    $('device').value = devices.some(d=>d.device_id===savedDevice) ? savedDevice : devices[0].device_id;
+    ownDeviceId = $('device').value;
+    sid = ownDeviceId;
+    virtualThird = false;
     const t = await (await api('/rest/v1/topics?select=id,name,emoji&room=eq.'+encodeURIComponent(room)+'&order=created_at', {headers:hdr()})).json();
     $('topic').innerHTML = t.map(x=>`<option value="${x.id}">${x.emoji||''} ${x.name}</option>`).join('');
     if(!t.length){ alert('No hay temas en esa sala. Revisa el código.'); return; }
@@ -104,7 +109,7 @@ $('go').onclick = async () => {
     status('Conectado', 'ok');
   }catch(e){ alert('No se pudo conectar: '+e.message); }
 };
-$('device').onchange = () => { sid = $('device').value; };
+$('device').onchange = () => {\n  const selected = $('device').value;\n  if(selected === '__virtual_mobile_3__'){\n    if(!ownDeviceId || !roomDevices.some(d=>d.device_id===ownDeviceId)){ status('Selecciona primero cuál es tu móvil real.','err'); $('device').value=roomDevices[0]?.device_id||''; return; }\n    const other = roomDevices.find(d=>d.device_id!==ownDeviceId);\n    if(!other){ status('No hay un segundo participante registrado para simular.','err'); $('device').value=ownDeviceId; return; }\n    sid = other.device_id; virtualThird = true;\n    status('Móvil 3 simulado: enviarás como la otra persona y las pruebas llegarán a tu móvil real.','ok');\n  } else { ownDeviceId=selected; sid=selected; virtualThird=false; store.set('p_device',selected); status('Móvil real seleccionado.','ok'); }\n};
 $('topic').onchange = () => { topicId = $('topic').value; $('log').innerHTML=''; poll(); };
 
 async function markImportant(messageId, preview){
@@ -194,7 +199,7 @@ async function sendTestAlert(alertType, buttonId){
   try{
     status('Enviando '+labels[alertType]+'…');
     const r=await api('/functions/v1/send-alert',{method:'POST',headers:hdr({'Content-Type':'application/json'}),
-      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:alertType,test_self:selfTest})});
+      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:alertType,test_self:virtualThird ? true : selfTest,...(virtualThird ? {test_target_device_id:ownDeviceId} : {})})});
     const result=await r.json();
     if(result.throttled){status('Espera 8 segundos antes de repetir esta alerta.','err');return;}
     if(!result.sent){
@@ -203,7 +208,7 @@ async function sendTestAlert(alertType, buttonId){
         : 'No se ha enviado: el otro participante no tiene un móvil registrado con notificaciones activas.','err');
       return;
     }
-    status('✓ '+labels[alertType]+' enviado correctamente a '+(selfTest?'tu propio móvil':'el otro móvil')+'.','ok');
+    status('✓ '+labels[alertType]+' enviado correctamente a '+(virtualThird || selfTest?'tu propio móvil':'el otro móvil')+'.','ok');
   }catch(e){status('Error al enviar '+labels[alertType]+': '+e.message,'err');}
   finally{button.disabled=false;}
 }
