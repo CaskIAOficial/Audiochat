@@ -1674,6 +1674,26 @@ Future<void> _initializeAudiochat() async {
         return;
       }
       final topicId = data['topic_id']?.toString() ?? '';
+      // El probador web puede enviar una notificación normal al propio móvil
+      // para comprobar el canal incluso con Audiochat abierto.
+      if (data['test_self'] == 'true' && alertType == 'message' && topicId.isNotEmpty) {
+        unawaited(notifier.show(
+          _stableNotificationId(data['alert_id'] ?? '${topicId}_test_message'),
+          data['notification_title'] ?? 'Chat',
+          data['notification_body'] ?? 'Notificación normal de prueba',
+          const NotificationDetails(
+            android: AndroidNotificationDetails(
+              'mensajes',
+              'Mensajes',
+              channelDescription: 'Avisos de mensajes y audios nuevos',
+              importance: Importance.high,
+              priority: Priority.high,
+            ),
+          ),
+          payload: topicId,
+        ));
+        return;
+      }
       // Con la app en primer plano, silencia únicamente el tema que el usuario
       // está leyendo. Los avisos de otros temas siguen llegando normalmente.
       if (topicId.isNotEmpty &&
