@@ -319,17 +319,41 @@ Deno.serve(async (req: Request) => {
       }
       await registerDevice(roomHash, deviceId, participantName, authUserId);
     } else {
-      // Compatibilidad con el cliente clásico v81: solo se aceptan los dos
-      // dispositivos que ya estaban registrados antes de retirar el inicio
-      // de sesión. No se crea ni se ocupa un puesto nuevo desde una llamada anónima.
+      // Recuperación tras borrar datos/reinstalar: el device_id cambia, pero
+      // el nombre del participante identifica su puesto anterior. Solo se
+      // permite si el nombre coincide exactamente y aparece una única vez.
       const { data: legacyDevice, error: legacyDeviceError } = await admin.from("media_devices")
-        .select("device_id").eq("room_hash", roomHash).eq("device_id", deviceId).maybeSingle();
+        .select("device_id,participant_name").eq("room_hash", roomHash)
+        .eq("device_id", deviceId).maybeSingle();
       if (legacyDeviceError) throw legacyDeviceError;
-      if (!legacyDevice) return json({ error: "Este móvil no está entre los dos dispositivos registrados." }, 403);
-      const { error: seenError } = await admin.from("media_devices")
-        .update({ last_seen_at: new Date().toISOString() })
-        .eq("room_hash", roomHash).eq("device_id", deviceId);
-      if (seenError) throw seenError;
+      if (!legacyDevice) {
+        const requestedName = participantName.trim().toLocaleLowerCase();
+        if (!requestedName) return json({ error: "Falta el nombre del participante para recuperar sus archivos." }, 403);
+        const { data: candidates, error: candidatesError } = await admin.from("media_devices")
+          .select("device_id,participant_name").eq("room_hash", roomHash);
+        if (candidatesError) throw candidatesError;
+        const matches = (candidates ?? []).filter((row) =>
+          (row.participant_name ?? "").trim().toLocaleLowerCase() === requestedName
+        );
+        if (matches.length !== 1) {
+          return json({ error: matches.length > 1
+            ? "El nombre aparece en más de un dispositivo; no se puede recuperar de forma segura."
+            : "No se encontró el puesto anterior con ese nombre. Comprueba que has escrito tu nombre habitual." }, 403);
+        }
+        const previousId = matches[0].device_id as string;
+        // Las confirmaciones del dispositivo antiguo no cuentan para el nuevo.
+        await admin.from("media_download_acks").delete()
+          .eq("room_hash", roomHash).eq("device_id", previousId);
+        const { error: moveDeviceError } = await admin.from("media_devices")
+          .update({ device_id: deviceId, last_seen_at: new Date().toISOString() })
+          .eq("room_hash", roomHash).eq("device_id", previousId);
+        if (moveDeviceError) throw moveDeviceError;
+      } else {
+        const { error: seenError } = await admin.from("media_devices")
+          .update({ last_seen_at: new Date().toISOString(), participant_name: participantName.trim().slice(0, 80) || legacyDevice.participant_name })
+          .eq("room_hash", roomHash).eq("device_id", deviceId);
+        if (seenError) throw seenError;
+      }
     }
 
     if (action === "register") return json({ registered: true });
