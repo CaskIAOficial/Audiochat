@@ -77,6 +77,12 @@ jobs:
           BUILD_NUMBER=$((LATEST_NUMBER + 1))
           echo "Preparando Audiochat v$BUILD_NUMBER"
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          # No publicar sobre una etiqueta antigua que haya quedado tras borrar una Release.
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] &&
+             git ls-remote --exit-code --tags origin "refs/tags/v$BUILD_NUMBER" >/dev/null 2>&1; then
+            echo "::error::La etiqueta v$BUILD_NUMBER ya existe. Elimina la etiqueta antigua antes de publicar."
+            exit 1
+          fi
           flutter build apk --release --build-number="$BUILD_NUMBER" \
             --dart-define=BUILD_NUMBER="$BUILD_NUMBER" \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
