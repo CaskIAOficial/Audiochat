@@ -3001,7 +3001,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 5),
           Text(
-            '$when · los audios se borran del servidor a los ${widget.retention} días. Se protege el 40 % más reciente y la limpieza por espacio empieza al 90 %.',
+            '$when · texto y audios caducan a los ${widget.retention} días. Se protege el 40 % más reciente; al 90 % se elimina aproximadamente la mitad de los datos antiguos. Las copias locales de audio se conservan.',
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
           if (storageDeleteBlocked)
