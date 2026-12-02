@@ -71,9 +71,22 @@ Deno.serve(async (req) => {
         const { data: members, error: membersError } = await admin.from("room_members")
           .select("slot,device_id,user_id,participant_name").eq("room", room);
         if (membersError) throw membersError;
-        const matches = (members ?? []).filter((member) =>
-          (member.participant_name ?? "").trim().toLocaleLowerCase() === requestedName
-        );
+        const matches = [];
+        for (const member of members ?? []) {
+          let savedName = (member.participant_name ?? "").trim().toLocaleLowerCase();
+          // En clientes legacy el nombre puede existir solo en los mensajes históricos.
+          if (!savedName) {
+            const { data: oldMessages, error: oldMessagesError } = await admin.from("messages")
+              .select("sender_name").eq("room", room).eq("sender_id", member.device_id)
+              .not("sender_name", "is", null);
+            if (oldMessagesError) throw oldMessagesError;
+            const names = [...new Set((oldMessages ?? []).map((message) =>
+              (message.sender_name ?? "").trim().toLocaleLowerCase()
+            ).filter(Boolean))];
+            if (names.length === 1) savedName = names[0];
+          }
+          if (savedName === requestedName) matches.push(member);
+        }
         if (matches.length !== 1) {
           return Response.json({ error: matches.length > 1
             ? "Participant name is ambiguous"
@@ -90,7 +103,8 @@ Deno.serve(async (req) => {
           .update({ device_id }).eq("room", room).eq("device_id", previousDeviceId);
         if (slotMoveError) throw slotMoveError;
         const { error: memberMoveError } = await admin.from("room_members")
-          .update({ device_id, updated_at: now }).eq("room", room).eq("device_id", previousDeviceId);
+          .update({ device_id, participant_name: participant_name.trim(), updated_at: now })
+          .eq("room", room).eq("device_id", previousDeviceId);
         if (memberMoveError) throw memberMoveError;
         const memberUserId = matches[0].user_id as string | null;
         if (memberUserId) {
@@ -120,6 +134,12 @@ Deno.serve(async (req) => {
       }
 
       const displayName = participant_name.trim();
+      if (displayName) {
+        const { error: memberNameError } = await admin.from("room_members")
+          .update({ participant_name: displayName, updated_at: new Date().toISOString() })
+          .eq("room", room).eq("device_id", device_id);
+        if (memberNameError) throw memberNameError;
+      }
       const { data: existing, error: existingError } = await admin.from("push_tokens")
         .select("device_id").eq("room", room).eq("device_id", device_id).maybeSingle();
       if (existingError) throw existingError;
