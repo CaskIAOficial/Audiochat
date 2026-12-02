@@ -873,9 +873,10 @@ Future<void> _recordAudioDownloadFailure(String id) async {
       : <String, dynamic>{};
   final attempts = ((old['attempts'] as num?)?.toInt() ?? 0) + 1;
   const delaysMinutes = <int>[1, 5, 20, 60, 360, 1440];
+  final delayIndex = (attempts - 1).clamp(0, delaysMinutes.length - 1).toInt();
   old['attempts'] = attempts;
   old['nextAt'] = DateTime.now().millisecondsSinceEpoch +
-      delaysMinutes[min(attempts - 1, delaysMinutes.length - 1)] * 60000;
+      delaysMinutes[delayIndex] * 60000;
   state[id] = old;
   if (state.length > 1000) {
     final ordered = state.entries.toList()
