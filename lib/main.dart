@@ -341,6 +341,24 @@ String get deviceId {
   return id;
 }
 
+/// Identidad visual estable del participante. El device_id solo sirve para
+/// operaciones técnicas; nunca debe decidir el lado de un mensaje histórico.
+bool isMineMessage(Map<String, dynamic> message) {
+  final currentUserId = sb.auth.currentUser?.id;
+  final senderUserId = message['sender_user_id']?.toString();
+  if (currentUserId != null && senderUserId != null && senderUserId.isNotEmpty) {
+    return senderUserId == currentUserId;
+  }
+  final ownName = myName.trim().toLowerCase();
+  final senderName = (message['sender_name'] ?? message['sender'] ?? '')
+      .toString().trim().toLowerCase();
+  if (ownName.isNotEmpty && senderName.isNotEmpty) {
+    return ownName == senderName;
+  }
+  return message['sender_id'] == deviceId ||
+      message['sender_device_id'] == deviceId;
+}
+
 String p2(int n) => n.toString().padLeft(2, '0');
 String fmt(int s) => '${s ~/ 60}:${p2(s % 60)}';
 String fmtBytes(num b) {
@@ -493,7 +511,7 @@ bool isImportantTopic(Map<String, dynamic> t) =>
 /// Nivel de aviso de un tema: 0 nada, 1 con "!", 2 con "!" parpadeando en rojo.
 (int, String) topicAlert(Map<String, dynamic> topic, List<Map<String, dynamic>> msgs) {
   final unheard =
-      msgs.where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String)).toList();
+      msgs.where((m) => !isMineMessage(m) && !isHeard(m['id'] as String)).toList();
   if (unheard.any((m) => m['important'] == true)) {
     return (2, '❗ Mensaje MUY IMPORTANTE sin escuchar');
   }
@@ -1299,6 +1317,8 @@ Future<void> _insertOutbox(Map<String, dynamic> it) async {
     'topic_id': it['topicId'],
     'sender_id': deviceId,
     'sender_name': it['senderName'],
+    if (sb.auth.currentUser?.id != null)
+      'sender_user_id': sb.auth.currentUser!.id,
     'kind': it['kind'],
     'body': it['body'],
     'audio_url': it['audioUrl'],
@@ -2791,7 +2811,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final id = t['id'] as String;
                 final msgs = messages.where((m) => m['topic_id'] == id).toList();
                 final unread = msgs
-                    .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+                    .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
                     .length;
                 final last = msgs.isEmpty ? null : msgs.last;
                 final preview = last == null
@@ -4000,7 +4020,7 @@ String quoteText(Map<String, dynamic> m) {
       // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
       markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
       // Avisa al otro de que has visto sus mensajes (y leído sus textos)
-      final theirs = s.where((m) => m['sender_id'] != deviceId);
+      final theirs = s.where((m) => !isMineMessage(m));
       addReceipts(
           theirs.where((m) => m.containsKey('seen_at') && m['seen_at'] == null)
               .map((m) => m['id'] as String),
@@ -4633,7 +4653,7 @@ String quoteText(Map<String, dynamic> m) {
   }
 
   int _firstUnheardIndex() => msgs.indexWhere(
-      (m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String));
+      (m) => !isMineMessage(m) && !isHeard(m['id'] as String));
 
   /// Va al audio más antiguo que no has escuchado, para seguir desde ahí.
   Future<void> _goFirstUnheard() async {
@@ -5135,7 +5155,7 @@ String quoteText(Map<String, dynamic> m) {
     final all = [...view, ...extra, ...mediaRows]
       ..sort((a, b) => createdMs(a).compareTo(createdMs(b)));
     final unheardList = msgs
-        .where((m) => m['sender_id'] != deviceId && !isHeard(m['id'] as String))
+        .where((m) => !isMineMessage(m) && !isHeard(m['id'] as String))
         .toList();
     final unheardCount = unheardList.length;
     final anyImpUnheard = unheardList.any((m) => m['important'] == true);
@@ -5300,11 +5320,11 @@ String quoteText(Map<String, dynamic> m) {
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
-                                      ? (mediaReply['sender_device_id'] == deviceId ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
+                                      ? (isMineMessage(mediaReply) ? 'Tú' : '${mediaReply['sender_name'] ?? 'Amigo'}',
                                           quoteText({...mediaReply, '_media': true}))
                                       : (orig == null
                                           ? ('', 'Mensaje eliminado')
-                                          : (orig['sender_id'] == deviceId
+                                          : (isMineMessage(orig)
                                               ? 'Tú'
                                               : '${orig['sender_name']}',
                                               quoteText(orig))),
@@ -5497,7 +5517,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   @override
   Widget build(BuildContext context) {
     final m = widget.message;
-    final mine = m['sender_id'] == deviceId;
+    final mine = isMineMessage(m);
     final photo = m['kind'] == 'photo';
     final document = m['kind'] == 'document';
     final url = m['signed_url'] as String?;
@@ -5654,7 +5674,7 @@ class _BubbleState extends State<Bubble> {
 
   bool get isAudio => widget.m['kind'] == 'audio';
   String get id => widget.m['id'] as String;
-  bool get mine => widget.m['sender_id'] == deviceId;
+  bool get mine => isMineMessage(widget.m);
 
   void _tick() {
     if (mounted) setState(() {});
