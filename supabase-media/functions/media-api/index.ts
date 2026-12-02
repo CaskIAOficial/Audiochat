@@ -637,7 +637,7 @@ Deno.serve(async (req: Request) => {
       } else if (used >= Number(freshConfig.quota_bytes) * Number(freshConfig.cleanup_threshold) &&
           freshConfig.warning_sent_at &&
           Date.now() - new Date(freshConfig.warning_sent_at).getTime() >= 3600000) {
-        await cleanupOldest(undefined, Number(freshConfig.minimum_keep_fraction));
+        await cleanupOldest();
       }
       const { data: signed, error: signError } = await admin.storage.from(BUCKET).createSignedUrl(path, 900);
       if (signError) throw signError;
