@@ -247,7 +247,7 @@ async function sendTestAlert(alertType, buttonId){
   try{
     status('Enviando '+labels[alertType]+'…');
     const r=await api('/functions/v1/send-alert',{method:'POST',headers:hdr({'Content-Type':'application/json'}),
-      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:alertType,test_self:virtualThird ? true : selfTest,...(virtualThird ? {test_target_device_id:ownDeviceId} : {})})});
+      body:JSON.stringify({room,topic_id:topicId,sender_id:sid,sender_name:name,alert_type:alertType,test_self:(virtualThird || selfTest),...((virtualThird || selfTest) ? {test_target_device_id:ownDeviceId} : {})})});
     const result=await r.json();
     if(result.throttled){status('Espera 8 segundos antes de repetir esta alerta.','err');return;}
     if(!result.sent){
