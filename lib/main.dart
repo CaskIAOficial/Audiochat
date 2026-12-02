@@ -309,6 +309,7 @@ Future<void> _registerDeviceToken(String token) async {
       body: {
         'room': room,
         'device_id': deviceId,
+        'participant_name': myName,
         'token': token,
         'platform': 'android',
       },
