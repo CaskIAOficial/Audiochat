@@ -51,6 +51,7 @@ Deno.serve(async (req) => {
       return Response.json({ devices: (slots ?? []).map((d) => ({ slot: d.slot, device_id: d.device_id })) }, { headers: cors });
     }
     const testSelf = body.test_self === true;
+    const requestedTestTarget = String(body.test_target_device_id ?? "");
     if (!topicId || !senderId || !senderName ||
       !["message", "important", "topic_important", "buzz"].includes(alertType)) {
       return Response.json({ error: "Invalid alert payload" }, { status: 400, headers: cors });
