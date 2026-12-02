@@ -302,9 +302,17 @@ class MediaService {
     final entry = state[id];
     if (entry is! Map) return true;
     final attempts = (entry['attempts'] as num?)?.toInt() ?? 0;
-    if (attempts >= _maxAutomaticDownloadAttempts) return false;
     final nextAt = (entry['nextAt'] as num?)?.toInt() ?? 0;
-    return DateTime.now().millisecondsSinceEpoch >= nextAt;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (attempts >= _maxAutomaticDownloadAttempts) {
+      // Tras seis fallos, pausar 24 h; después se permite un nuevo ciclo lento.
+      if (now < nextAt) return false;
+      state[id] = <String, dynamic>{'attempts': 0, 'nextAt': 0};
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_downloadRetryKey, jsonEncode(state));
+      return true;
+    }
+    return now >= nextAt;
   }
 
   Future<void> _recordDownloadFailure(String id) async {
@@ -313,7 +321,7 @@ class MediaService {
     final attempts = ((old['attempts'] as num?)?.toInt() ?? 0) + 1;
     // Reintentos espaciados y limitados: nunca repetir una descarga cada 20 s indefinidamente.
     const delays = <int>[1, 5, 20, 60, 360];
-    final delayMinutes = attempts <= delays.length ? delays[attempts - 1] : 0;
+    final delayMinutes = attempts <= delays.length ? delays[attempts - 1] : 24 * 60;
     old['attempts'] = attempts;
     old['nextAt'] = DateTime.now().millisecondsSinceEpoch + delayMinutes * 60 * 1000;
     state[id] = old;
