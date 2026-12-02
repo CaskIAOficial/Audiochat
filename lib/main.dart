@@ -6005,7 +6005,7 @@ class _BubbleState extends State<Bubble> {
   }
 
   Widget _linkifiedMessage(String value) {
-    final expression = RegExp(r'(https?://[^\\s]+|www\\.[^\\s]+)', caseSensitive: false);
+    final expression = RegExp(r'(https?://[^\s]+|www\.[^\s]+)', caseSensitive: false);
     final spans = <InlineSpan>[];
     var cursor = 0;
     for (final match in expression.allMatches(value)) {
