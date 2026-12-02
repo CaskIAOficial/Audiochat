@@ -352,8 +352,8 @@ bool isMineMessage(Map<String, dynamic> message) {
   final ownName = myName.trim().toLowerCase();
   final senderName = (message['sender_name'] ?? message['sender'] ?? '')
       .toString().trim().toLowerCase();
-  if (ownName.isNotEmpty && senderName.isNotEmpty) {
-    return ownName == senderName;
+  if (ownName.isNotEmpty && senderName.isNotEmpty && ownName == senderName) {
+    return true;
   }
   return message['sender_id'] == deviceId ||
       message['sender_device_id'] == deviceId;
