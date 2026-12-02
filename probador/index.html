@@ -38,7 +38,7 @@
   <label for="key">Clave pública (publishable / anon)</label>
   <input id="key" placeholder="sb_publishable_..." autocapitalize="off" autocorrect="off">
   <label for="device">Identificador del dispositivo registrado en tu móvil</label>
-  <input id="device" placeholder="ID de dispositivo de Audiochat" autocapitalize="off" autocorrect="off">
+  <select id="device"><option value="">Cargando dispositivos registrados…</option></select>
   <p class="s">El probador usa el acceso antiguo de Audiochat (código de sala y dispositivo registrado). No necesita correo ni contraseña.</p>
   <label for="room">Código de sala (el mismo de la app)</label>
   <input id="room" autocapitalize="off" autocorrect="off">
@@ -86,12 +86,16 @@ async function api(path, opt){
 $('go').onclick = async () => {
   base = $('url').value.trim().replace(/^(https?:\/\/[^\/]+).*$/, '$1');
   key = $('key').value.trim(); room = $('room').value.trim().toLowerCase(); name = $('name').value.trim() || 'Amigo de prueba';
-  sid = $('device').value.trim();
-  if(!base || !key || room.length < 4 || !sid){ alert('Rellena URL, clave pública, código de sala e identificador del dispositivo'); return; }
+  if(!base || !key || room.length < 4){ alert('Rellena URL, clave pública y código de sala'); return; }
   ['url','key','room','name'].forEach(k=>store.set('p_'+k, $(k).value.trim()));
   store.set('p_device',sid);
   try{
-    status('Conectando con el dispositivo registrado…');
+    status('Buscando los dos dispositivos registrados…');
+    const listed = await (await api('/functions/v1/send-alert', {method:'POST',headers:hdr({'Content-Type':'application/json'}),body:JSON.stringify({room,alert_type:'list_devices'})})).json();
+    const devices = listed.devices || [];
+    $('device').innerHTML = devices.map(d=>`<option value="${d.device_id}">Móvil ${d.slot} · ${d.device_id.slice(0,8)}</option>`).join('');
+    if(!devices.length) throw new Error('No hay móviles registrados en esta sala. Abre Audiochat en tu móvil y vuelve a intentarlo.');
+    sid = $('device').value;
     const t = await (await api('/rest/v1/topics?select=id,name,emoji&room=eq.'+encodeURIComponent(room)+'&order=created_at', {headers:hdr()})).json();
     $('topic').innerHTML = t.map(x=>`<option value="${x.id}">${x.emoji||''} ${x.name}</option>`).join('');
     if(!t.length){ alert('No hay temas en esa sala. Revisa el código.'); return; }
@@ -100,6 +104,7 @@ $('go').onclick = async () => {
     status('Conectado', 'ok');
   }catch(e){ alert('No se pudo conectar: '+e.message); }
 };
+$('device').onchange = () => { sid = $('device').value; };
 $('topic').onchange = () => { topicId = $('topic').value; $('log').innerHTML=''; poll(); };
 
 async function markImportant(messageId, preview){
