@@ -6289,8 +6289,7 @@ class _BubbleState extends State<Bubble> {
                   else
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: screenW * 0.72),
-                      child: Text('${m['body'] ?? ''}',
-                          style: const TextStyle(fontSize: 16)),
+                      child: _linkifiedMessage('${m['body'] ?? ''}'),
                     ),
                   if (isAudio && !expired) ...[
                     SizedBox(
