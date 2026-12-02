@@ -49,6 +49,7 @@
   <label for="name">Nombre del amigo de prueba</label>
   <input id="name" value="Amigo de prueba">
   <button id="go">Conectar</button>
+  <div id="cfgStatus" style="min-height:20px;font-size:13px;margin-top:8px"></div>
 </div>
 
 <div class="card" id="chat" hidden>
@@ -81,7 +82,7 @@ let virtualThird = false;
 let roomDevices = [];
 let devicesLoaded = false; 
 
-const status = (t, c) => { $('st').textContent = t; $('st').className = c||''; };
+const status = (t, c) => { ['st','cfgStatus'].forEach(id=>{const el=$(id);if(el){el.textContent=t;el.className=c||'';}}); };
 const uuid = () => crypto.randomUUID();
 const hdr = (extra) => Object.assign({apikey:key, Authorization:'Bearer '+key}, extra||{});
 
@@ -117,6 +118,7 @@ $('targetDevice').onchange=()=>{
   ownDeviceId=$('targetDevice').value;
   store.set('p_target_device',ownDeviceId);
   updateSenderSelection();
+  if($('device').value==='__virtual_mobile_3__') $('device').onchange();
 };
 function updateSenderSelection(){
   const target=ownDeviceId;
