@@ -58,9 +58,6 @@ Deno.serve(async (req) => {
 
     let member: { device_id: string } | null = null;
     let identityKey = "";
-    if (testSelf && legacyCall) {
-      return Response.json({ error: "Individual alert tests require an authenticated participant account" }, { status: 401, headers: cors });
-    }
     if (legacyCall) {
       // Compatibilidad temporal con v83: solo acepta los dos dispositivos ya registrados.
       const { data: legacyDevice, error: legacyError } = await supabase.from("room_device_slots")
