@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
 
+# Evita compilaciones simultáneas redundantes al actualizar una misma PR/rama.
+concurrency:
+  group: audiochat-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
