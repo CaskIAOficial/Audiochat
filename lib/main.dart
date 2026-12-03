@@ -21,6 +21,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
+import 'package:video_trimmer/video_trimmer.dart';
+import 'package:saver_gallery/saver_gallery.dart';
 import 'package:whisper_ggml/whisper_ggml.dart';
 import 'media_service.dart';
 
@@ -32,6 +34,7 @@ const _releasesApi =
 // Versión disponible en GitHub; null cuando el móvil ya está actualizado.
 final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
+const _maxVideoUploadBytes = 45 * 1000 * 1000; // 45 MB decimales exactos
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
@@ -4220,8 +4223,9 @@ String quoteText(Map<String, dynamic> m) {
       return;
     }
     final length = await file.length();
-    if (length <= 0 || length > MediaService.maxFileBytes) {
-      snack(context, 'El archivo debe ocupar menos de 45 MB');
+    final maxBytes = kind == 'video' ? _maxVideoUploadBytes : MediaService.maxFileBytes;
+    if (length <= 0 || length > maxBytes) {
+      snack(context, 'El archivo debe ocupar como máximo 45 MB');
       return;
     }
     setState(() => _mediaBusy = true);
@@ -4254,7 +4258,8 @@ String quoteText(Map<String, dynamic> m) {
           file: file,
           filename: filename,
           kind: kind,
-          onSend: () => _uploadMediaFile(kind, file, filename),
+          onSend: (selectedFile, selectedName) =>
+              _uploadMediaFile(kind, selectedFile, selectedName),
         ),
       ),
     );
@@ -6386,7 +6391,7 @@ class _BubbleState extends State<Bubble> {
 }
 
 
-/// Revisión previa al envío: ningún archivo se sube hasta confirmar «Enviar».
+/// Revisión previa al envío. El original nunca se modifica.
 class MediaSendPreviewScreen extends StatefulWidget {
   const MediaSendPreviewScreen({
     super.key,
@@ -6395,63 +6400,234 @@ class MediaSendPreviewScreen extends StatefulWidget {
     required this.kind,
     required this.onSend,
   });
-
   final File file;
   final String filename;
   final String kind;
-  final Future<void> Function() onSend;
-
+  final Future<void> Function(File file, String filename) onSend;
   @override
   State<MediaSendPreviewScreen> createState() => _MediaSendPreviewScreenState();
 }
 
 class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
-  VideoPlayerController? _video;
-  bool _sending = false;
+  final Trimmer _trimmer = Trimmer();
+  bool _trimmerReady = false, _sending = false, _checkingTrim = false, _savingOriginal = false;
+  double _startValue = 0, _endValue = 0;
+  int? _checkedBytes;
+  File? _readyVideoFile;
+  String? _trimMessage;
+  Timer? _trimDebounce;
+  int _trimRevision = 0;
+  bool _exportingTrim = false;
+  final Set<File> _temporaryExports = {};
+  bool get _isVideo => widget.kind == 'video';
+  bool get _canSend => !_sending && (!_isVideo || (!_checkingTrim &&
+      _readyVideoFile != null && _checkedBytes != null &&
+      _checkedBytes! <= _maxVideoUploadBytes));
 
   @override
   void initState() {
     super.initState();
-    if (widget.kind == 'video') {
-      final controller = VideoPlayerController.file(widget.file);
-      _video = controller;
-      controller.initialize().then((_) {
-        if (mounted) setState(() {});
-      }).catchError((Object error) {
-        debugPrint('Audiochat: no se pudo previsualizar el vídeo: $error');
-        if (mounted) setState(() {});
+    if (_isVideo) _initializeVideo();
+  }
+
+  Future<void> _initializeVideo() async {
+    try {
+      final originalBytes = await widget.file.length();
+      await _trimmer.loadVideo(videoPath: widget.file.path);
+      if (!mounted) return;
+      final duration = _trimmer.videoPlayerController?.value.duration ?? Duration.zero;
+      setState(() {
+        _trimmerReady = true;
+        _endValue = duration.inMilliseconds.toDouble();
+        if (originalBytes <= _maxVideoUploadBytes) {
+          _readyVideoFile = widget.file;
+          _checkedBytes = originalBytes;
+          _trimMessage = 'Vídeo listo para enviar';
+        } else {
+          _trimMessage = 'Recorta este vídeo para poder enviarlo. El máximo es 45 MB.';
+        }
+      });
+    } catch (e) {
+      debugPrint('Audiochat: no se pudo preparar el recortador: $e');
+      if (mounted) setState(() {
+        _trimMessage = 'No se pudo preparar el vídeo. El original sigue intacto.';
+        _trimmerReady = false;
       });
     }
   }
 
-  @override
-  void dispose() {
-    _video?.dispose();
-    super.dispose();
+  void _onTrimChanged({double? start, double? end}) {
+    if (!_trimmerReady || _sending) return;
+    if (start != null) _startValue = start;
+    if (end != null) _endValue = end;
+    _trimRevision++;
+    final revision = _trimRevision;
+    _trimDebounce?.cancel();
+    final duration = _trimmer.videoPlayerController?.value.duration ?? Duration.zero;
+    final fullSelection = _startValue <= 1 &&
+        (_endValue - duration.inMilliseconds).abs() <= 150;
+    final originalSize = widget.file.existsSync() ? widget.file.lengthSync() : 0;
+    setState(() {
+      _checkingTrim = !fullSelection || originalSize > _maxVideoUploadBytes;
+      _readyVideoFile = fullSelection && originalSize > 0 &&
+              originalSize <= _maxVideoUploadBytes ? widget.file : null;
+      _checkedBytes = _readyVideoFile == null ? null : originalSize;
+      _trimMessage = _checkingTrim
+          ? 'Soltando el recorte… comprobando el tamaño real'
+          : 'Vídeo listo para enviar';
+    });
+    if (fullSelection && originalSize <= _maxVideoUploadBytes) return;
+    _trimDebounce = Timer(const Duration(milliseconds: 850), () {
+      _exportAndCheckTrim(revision);
+    });
+  }
+
+  Future<void> _exportAndCheckTrim(int revision) async {
+    if (!mounted || !_trimmerReady || revision != _trimRevision) return;
+    if (_exportingTrim) return;
+    _exportingTrim = true;
+    setState(() {
+      _checkingTrim = true;
+      _readyVideoFile = null;
+      _checkedBytes = null;
+      _trimMessage = 'Generando el recorte y comprobando su tamaño real…';
+    });
+    final completer = Completer<String?>();
+    try {
+      await _trimmer.saveTrimmedVideo(
+        startValue: _startValue,
+        endValue: _endValue,
+        storageDir: StorageDir.temporaryDirectory,
+        videoFolderName: 'audiochat_trimmed',
+        videoFileName: 'audiochat_${DateTime.now().microsecondsSinceEpoch}',
+        onSave: (path) {
+          if (!completer.isCompleted) completer.complete(path);
+        },
+      );
+      final outputPath = await completer.future.timeout(
+        const Duration(minutes: 5), onTimeout: () => null,
+      );
+      if (outputPath == null) {
+        if (mounted && revision == _trimRevision) setState(() {
+          _checkingTrim = false;
+          _trimMessage = 'No se pudo generar el recorte. Prueba otra selección.';
+        });
+        return;
+      }
+      final output = File(outputPath);
+      if (!await output.exists()) throw FileSystemException('No existe el recorte', outputPath);
+      final actualBytes = await output.length();
+      _temporaryExports.add(output);
+      if (!mounted || revision != _trimRevision) return;
+      if (actualBytes > _maxVideoUploadBytes) {
+        setState(() {
+          _checkingTrim = false;
+          _readyVideoFile = null;
+          _checkedBytes = actualBytes;
+          _trimMessage = 'Todavía supera los 45 MB reales. Recorta un poco más.';
+        });
+      } else if (actualBytes <= 0) {
+        setState(() {
+          _checkingTrim = false;
+          _readyVideoFile = null;
+          _checkedBytes = actualBytes;
+          _trimMessage = 'El recorte está vacío. Selecciona otro fragmento.';
+        });
+      } else {
+        setState(() {
+          _checkingTrim = false;
+          _readyVideoFile = output;
+          _checkedBytes = actualBytes;
+          _trimMessage = 'Tamaño real comprobado. Ya puedes enviarlo.';
+        });
+      }
+    } catch (e) {
+      debugPrint('Audiochat: error comprobando recorte: $e');
+      if (mounted && revision == _trimRevision) setState(() {
+        _checkingTrim = false;
+        _readyVideoFile = null;
+        _trimMessage = 'No se pudo comprobar el recorte. No se enviará.';
+      });
+    } finally {
+      _exportingTrim = false;
+      if (mounted && revision != _trimRevision) {
+        final duration = _trimmer.videoPlayerController?.value.duration ?? Duration.zero;
+        final fullSelection = _startValue <= 1 &&
+            (_endValue - duration.inMilliseconds).abs() <= 150;
+        final originalSize = widget.file.existsSync() ? widget.file.lengthSync() : 0;
+        if (!(fullSelection && originalSize > 0 && originalSize <= _maxVideoUploadBytes)) {
+          _trimDebounce?.cancel();
+          _trimDebounce = Timer(const Duration(milliseconds: 250), () {
+            _exportAndCheckTrim(_trimRevision);
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _saveOriginalVideo() async {
+    if (_savingOriginal || !_isVideo) return;
+    setState(() => _savingOriginal = true);
+    try {
+      if (!await widget.file.exists()) throw FileSystemException('El vídeo original ya no está disponible');
+      final result = await SaverGallery.saveFile(
+        filePath: widget.file.path,
+        skipIfExists: false,
+        fileName: widget.filename,
+        androidRelativePath: 'Movies/Audiochat',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(result.isSuccess
+            ? 'Vídeo original completo guardado en el dispositivo'
+            : 'No se pudo guardar el vídeo: ${result.errorMessage ?? 'error desconocido'}'),
+      ));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo descargar el vídeo original: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingOriginal = false);
+    }
   }
 
   Future<void> _send() async {
-    if (_sending) return;
+    if (!_canSend) return;
     setState(() => _sending = true);
     try {
-      await widget.onSend();
+      final selected = _isVideo ? _readyVideoFile! : widget.file;
+      final selectedName = _isVideo && selected.path != widget.file.path
+          ? selected.path.split(Platform.pathSeparator).last : widget.filename;
+      await widget.onSend(selected, selectedName);
     } finally {
       if (mounted) Navigator.of(context).pop();
     }
   }
 
   String _sizeLabel(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1048576) return '${(bytes / 1024).toStringAsFixed(0)} KB';
-    return '${(bytes / 1048576).toStringAsFixed(1)} MB';
+    if (bytes < 1000) return '$bytes B';
+    if (bytes < 1000000) return '${(bytes / 1000).toStringAsFixed(0)} KB';
+    return '${(bytes / 1000000).toStringAsFixed(2)} MB';
+  }
+
+  @override
+  void dispose() {
+    _trimDebounce?.cancel();
+    _trimmer.dispose();
+    for (final file in _temporaryExports) {
+      try { if (file.existsSync()) file.deleteSync(); } catch (_) {}
+    }
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final isPhoto = widget.kind == 'photo';
-    final isVideo = widget.kind == 'video';
-    final title = isPhoto ? 'Vista previa de foto' : isVideo ? 'Vista previa de vídeo' : 'Vista previa del documento';
-    final size = widget.file.existsSync() ? widget.file.lengthSync() : 0;
+    final isVideo = _isVideo;
+    final title = isPhoto ? 'Vista previa de foto' :
+        isVideo ? 'Vista previa de vídeo' : 'Vista previa del documento';
+    final originalSize = widget.file.existsSync() ? widget.file.lengthSync() : 0;
+    final displayBytes = _checkedBytes ?? originalSize;
     return Scaffold(
       backgroundColor: const Color(0xFF100B18),
       appBar: AppBar(
@@ -6462,6 +6638,15 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
           onPressed: _sending ? null : () => Navigator.of(context).pop(),
           icon: const Icon(Icons.close),
         ),
+        actions: [
+          if (isVideo) IconButton(
+            tooltip: 'Descargar vídeo completo',
+            onPressed: _savingOriginal || _sending ? null : _saveOriginalVideo,
+            icon: _savingOriginal
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.download),
+          ),
+        ],
       ),
       body: SafeArea(
         child: Column(
@@ -6470,111 +6655,118 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
               child: Center(
                 child: isPhoto
                     ? InteractiveViewer(
-                        minScale: 0.5,
-                        maxScale: 4,
-                        child: Image.file(
-                          widget.file,
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 72, color: Colors.white54),
-                        ),
+                        minScale: 0.5, maxScale: 4,
+                        child: Image.file(widget.file, fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 72, color: Colors.white54)),
                       )
                     : isVideo
-                        ? (_video != null && _video!.value.isInitialized
-                            ? AspectRatio(
-                                aspectRatio: _video!.value.aspectRatio,
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  children: [
-                                    VideoPlayer(_video!),
-                                    IconButton.filled(
-                                      onPressed: () {
-                                        setState(() {
-                                          if (_video!.value.isPlaying) {
-                                            _video!.pause();
-                                          } else {
-                                            _video!.play();
-                                          }
-                                        });
-                                      },
-                                      iconSize: 42,
-                                      icon: Icon(_video!.value.isPlaying ? Icons.pause : Icons.play_arrow),
-                                    ),
-                                    Positioned(
-                                      left: 12,
-                                      right: 12,
-                                      bottom: 8,
-                                      child: VideoProgressIndicator(_video!, allowScrubbing: true),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            : const Column(
-                                mainAxisSize: MainAxisSize.min,
+                        ? (_trimmerReady
+                            ? Stack(
+                                fit: StackFit.expand,
                                 children: [
-                                  Icon(Icons.video_file, size: 76, color: Colors.white70),
-                                  SizedBox(height: 12),
-                                  Text('Preparando vista previa…', style: TextStyle(color: Colors.white70)),
+                                  VideoViewer(trimmer: _trimmer),
+                                  if (_checkingTrim || displayBytes > _maxVideoUploadBytes)
+                                    Center(
+                                      child: Container(
+                                        margin: const EdgeInsets.symmetric(horizontal: 24),
+                                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(10),
+                                          boxShadow: const [
+                                            BoxShadow(color: Colors.black45, blurRadius: 12),
+                                          ],
+                                        ),
+                                        child: const Text(
+                                          'Recorta este vídeo para poder subirlo. El tamaño máximo permitido es de 45 MB.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: Colors.black87,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                 ],
-                              ))
+                              )
+                            : const Column(mainAxisSize: MainAxisSize.min, children: [
+                                Icon(Icons.video_file, size: 76, color: Colors.white70),
+                                SizedBox(height: 12),
+                                Text('Preparando vídeo…', style: TextStyle(color: Colors.white70)),
+                                SizedBox(height: 12),
+                                CircularProgressIndicator(),
+                              ]))
                         : Padding(
                             padding: const EdgeInsets.all(28),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.insert_drive_file, size: 88, color: kAccent),
-                                const SizedBox(height: 18),
-                                Text(
-                                  widget.filename,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(_sizeLabel(size), style: const TextStyle(color: Colors.white60)),
-                                const SizedBox(height: 8),
-                                const Text('Este documento todavía no se ha enviado.', style: TextStyle(color: Colors.white70)),
-                              ],
-                            ),
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              const Icon(Icons.insert_drive_file, size: 88, color: kAccent),
+                              const SizedBox(height: 18),
+                              Text(widget.filename, textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600)),
+                              const SizedBox(height: 8),
+                              Text(_sizeLabel(originalSize), style: const TextStyle(color: Colors.white60)),
+                              const SizedBox(height: 8),
+                              const Text('Este documento todavía no se ha enviado.', style: TextStyle(color: Colors.white70)),
+                            ]),
                           ),
               ),
+            ),
+            if (isVideo && _trimmerReady) Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  const Text('Tamaño del vídeo', style: TextStyle(color: Colors.white70)),
+                  Text(_checkingTrim ? 'Comprobando…' : _sizeLabel(displayBytes),
+                    style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
+                ]),
+                const SizedBox(height: 8),
+                TrimViewer(
+                  trimmer: _trimmer,
+                  viewerHeight: 54,
+                  viewerWidth: MediaQuery.of(context).size.width - 32,
+                  onChangeStart: (value) => _onTrimChanged(start: value),
+                  onChangeEnd: (value) => _onTrimChanged(end: value),
+                  editorProperties: TrimEditorProperties(
+                    borderPaintColor: kAccent,
+                    borderWidth: 3,
+                    circlePaintColor: Colors.white,
+                    handleStyle: TrimHandleStyle.line,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(_trimMessage ?? 'Selecciona el fragmento que quieres enviar.',
+                  style: TextStyle(color: _canSend ? Colors.lightGreenAccent : Colors.white70, fontSize: 12)),
+              ]),
             ),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              decoration: const BoxDecoration(
-                color: kBarDark,
-                border: Border(top: BorderSide(color: Colors.white12)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _sending ? null : () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.delete_outline),
-                      label: const Text('Cancelar'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white38),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _sending ? null : _send,
-                      icon: _sending
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(Icons.send),
-                      label: Text(_sending ? 'Enviando…' : 'Enviar'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: kAccent,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              decoration: const BoxDecoration(color: kBarDark,
+                border: Border(top: BorderSide(color: Colors.white12))),
+              child: Row(children: [
+                Expanded(child: OutlinedButton.icon(
+                  onPressed: _sending ? null : () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Cancelar'),
+                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white38),
+                    padding: const EdgeInsets.symmetric(vertical: 14)),
+                )),
+                const SizedBox(width: 12),
+                Expanded(child: FilledButton.icon(
+                  onPressed: _canSend ? _send : null,
+                  icon: _checkingTrim
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.send),
+                  label: Text(_sending ? 'Enviando…' : _checkingTrim ? 'Comprobando…' : 'Enviar'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _canSend ? kAccent : Colors.grey.shade700,
+                    disabledBackgroundColor: Colors.grey.shade800,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14)),
+                )),
+              ]),
             ),
           ],
         ),
