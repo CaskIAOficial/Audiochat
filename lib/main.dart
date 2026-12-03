@@ -942,6 +942,27 @@ Future<void> _pumpDownloads() async {
   }
 }
 
+/// Convierte las URLs históricas de Storage en URLs firmadas cuando el
+/// objeto pertenece al bucket privado "audios". La URL guardada en messages
+/// sigue siendo estable; la URL firmada solo vive durante la reproducción/
+/// descarga y nunca se persiste.
+Future<String> _resolveAudioPlaybackUrl(String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return url;
+  final segments = uri.pathSegments;
+  final objectIndex = segments.indexOf('object');
+  if (objectIndex < 0 || objectIndex + 3 >= segments.length) return url;
+  final accessType = segments[objectIndex + 1];
+  final bucket = segments[objectIndex + 2];
+  if (bucket != 'audios' ||
+      !{'public', 'authenticated', 'sign'}.contains(accessType)) {
+    return url;
+  }
+  final storagePath = segments.skip(objectIndex + 3).join('/');
+  if (storagePath.isEmpty) return url;
+  return sb.storage.from('audios').createSignedUrl(storagePath, 3600);
+}
+
 Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
   if (await dst.exists()) {
@@ -955,7 +976,8 @@ Future<void> _download(String id, String url) async {
   final part = File('${dst.path}.part');
   final client = HttpClient();
   try {
-    final req = await client.getUrl(Uri.parse(url));
+    final resolvedUrl = await _resolveAudioPlaybackUrl(url);
+    final req = await client.getUrl(Uri.parse(resolvedUrl));
     final res = await req.close().timeout(const Duration(seconds: 60));
     if (res.statusCode != 200) {
       await res.drain();
@@ -6106,7 +6128,8 @@ class _BubbleState extends State<Bubble> {
       await p.stop();
       _sharedPlayingMessageId = id;
       _sharedPlayingTopicId = widget.m['topic_id'] as String;
-      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
+      final playbackUrl = hasLocal ? null : await _resolveAudioPlaybackUrl(url!);
+      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(playbackUrl!));
       await p.seek(Duration(milliseconds: savedPosition));
       await p.setPlaybackRate(speed);
       if (mounted) {
@@ -6255,11 +6278,12 @@ class _BubbleState extends State<Bubble> {
       await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
       try {
-        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
+        final playbackUrl = hasLocal ? null : await _resolveAudioPlaybackUrl(url!);
+        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(playbackUrl!));
       } catch (error) {
         if (!hasLocal || url == null) rethrow;
         await p.stop();
-        await p.play(UrlSource(url));
+        await p.play(UrlSource(playbackUrl!));
       }
       await p.setPlaybackRate(speed);
     }
