@@ -4285,16 +4285,60 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _captureMedia(String kind) async {
     if (_mediaBusy) return;
-    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    if (kind == 'photo') {
+      snack(context, 'La foto se guardará al terminar de hacerla');
+    } else {
+      snack(context, 'Puedes grabar vídeos grandes; para enviarlos tendrás que recortarlos a 45 MB.');
+    }
     try {
       final picker = ImagePicker();
       final XFile? captured = kind == 'photo'
           ? await picker.pickImage(source: ImageSource.camera, imageQuality: 92)
           : await picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 5));
       if (captured == null) return;
-      await _previewAndSendMedia(kind, File(captured.path), captured.name);
+
+      final original = File(captured.path);
+      if (kind == 'video') {
+        // image_picker devuelve el archivo original de la grabación cuando la
+        // cámara nativa termina. Primero lo persistimos en la galería; después
+        // el visor trabaja con ese archivo de disco (captured.path), nunca con
+        // una copia completa en memoria. Si falla la copia a galería, no se
+        // elimina ni se descarta el original: todavía se puede revisar/recortar.
+        try {
+          if (!await original.exists()) {
+            throw FileSystemException('La grabación no está disponible', captured.path);
+          }
+          final originalBytes = await original.length();
+          if (originalBytes <= 0) {
+            throw FileSystemException('La grabación está vacía', captured.path);
+          }
+          final saved = await SaverGallery.saveFile(
+            filePath: original.path,
+            skipIfExists: false,
+            fileName: captured.name,
+            androidRelativePath: 'Movies/Audiochat',
+          );
+          if (!saved.isSuccess) {
+            throw FileSystemException(
+              saved.errorMessage ?? 'No se pudo guardar en la galería',
+              captured.path,
+            );
+          }
+          if (mounted) snack(context, 'Vídeo original guardado en la galería. Abriendo el recortador…');
+        } catch (saveError) {
+          debugPrint('Audiochat: no se pudo guardar automáticamente el vídeo en galería: $saveError');
+          if (mounted) {
+            snack(context, 'No se pudo guardar en la galería, pero el original sigue disponible para recortarlo.');
+          }
+        }
+      }
+
+      if (!await original.exists() || await original.length() <= 0) {
+        throw FileSystemException('El archivo original no está disponible', captured.path);
+      }
+      await _previewAndSendMedia(kind, original, captured.name);
     } catch (e) {
-      if (mounted) snack(context, 'No se pudo abrir la cámara: $e');
+      if (mounted) snack(context, 'No se pudo finalizar la captura: $e');
     }
   }
 
