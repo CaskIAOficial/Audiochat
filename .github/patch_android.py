@@ -27,13 +27,15 @@ queries = """    <queries>
 if "android.permission.RECORD_AUDIO" not in text:
     text = text.replace("<application", perms + queries + "    <application", 1)
 text = re.sub(r'android:label="[^"]*"', 'android:label="Audios"', text, count=1)
-activity_open = re.search(r'<activity\\b[^>]*android:name="[^"]*MainActivity"[^>]*>', text)
-if activity_open:
-    tag = activity_open.group(0)
-    if 'android:launchMode=' not in tag:
-        text = text.replace(tag, tag[:-1] + ' android:launchMode="singleTask">', 1)
-    if 'android.intent.action.SEND' not in text:
-        filters = '''
+activity_matches = list(re.finditer(r'<activity\\b[^>]*android:name="[^"]*MainActivity"[^>]*>', text))
+if len(activity_matches) != 1:
+    sys.exit(f"Se esperaba una única MainActivity en AndroidManifest.xml; encontradas: {len(activity_matches)}")
+activity_tag = activity_matches[0].group(0)
+if 'android:launchMode=' not in activity_tag:
+    updated_tag = activity_tag[:-1] + ' android:launchMode="singleTask">'
+    text = text.replace(activity_tag, updated_tag, 1)
+if 'android.intent.action.SEND' not in text:
+    filters = '''
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -45,7 +47,12 @@ if activity_open:
                 <data android:mimeType="audio/*" />
             </intent-filter>
 '''
-        text = text.replace('</activity>', filters + '        </activity>', 1)
+    text = text.replace('</activity>', filters + '        </activity>', 1)
+
+# No permitir que CI pase si Android no puede dirigir el audio compartido a MainActivity.
+verify = re.search(r'<activity\\b[^>]*android:name="[^"]*MainActivity"[^>]*android:launchMode="singleTask"[^>]*>', text)
+if not verify or 'android.intent.action.SEND' not in text or 'android.intent.action.SEND_MULTIPLE' not in text or 'android:mimeType="audio/*"' not in text:
+    sys.exit("No se pudieron configurar los intents SEND/SEND_MULTIPLE de audio en MainActivity")
 manifest.write_text(text, encoding="utf-8")
 
 # 2) Gradle (Kotlin DSL o Groovy según la versión de Flutter)
