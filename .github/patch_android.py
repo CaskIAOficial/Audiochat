@@ -61,6 +61,13 @@ else:
 s = g.read_text(encoding="utf-8")
 s = s.replace("flutter.minSdkVersion", "23")  # el micrófono necesita API 23+
 
+# receive_sharing_intent compila Kotlin con JVM 17. Alinear también
+# Java para evitar el error Gradle: Java 11 frente a Kotlin 17.
+s = s.replace("JavaVersion.VERSION_11", "JavaVersion.VERSION_17")
+# whisper_ggml requiere NDK 29; fijarlo evita que Gradle mezcle versiones.
+if "ndkVersion" not in s:
+    s = re.sub(r"(android\\s*\\{)", r'\\1\\n    ndkVersion = "29.0.13113456"' if is_kts else r'\\1\\n    ndkVersion "29.0.13113456"', s, count=1)
+
 if is_kts:
     if "isCoreLibraryDesugaringEnabled" not in s:
         s = re.sub(r"(compileOptions\s*\{)", r"\1\n        isCoreLibraryDesugaringEnabled = true", s, count=1)
