@@ -6661,7 +6661,35 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
                       )
                     : isVideo
                         ? (_trimmerReady
-                            ? VideoViewer(trimmer: _trimmer)
+                            ? Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  VideoViewer(trimmer: _trimmer),
+                                  if (_checkingTrim || displayBytes > _maxVideoUploadBytes)
+                                    Center(
+                                      child: Container(
+                                        margin: const EdgeInsets.symmetric(horizontal: 24),
+                                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(10),
+                                          boxShadow: const [
+                                            BoxShadow(color: Colors.black45, blurRadius: 12),
+                                          ],
+                                        ),
+                                        child: const Text(
+                                          'Recorta este vídeo para poder subirlo. El tamaño máximo permitido es de 45 MB.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: Colors.black87,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              )
                             : const Column(mainAxisSize: MainAxisSize.min, children: [
                                 Icon(Icons.video_file, size: 76, color: Colors.white70),
                                 SizedBox(height: 12),
@@ -6692,18 +6720,6 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
                   Text(_checkingTrim ? 'Comprobando…' : _sizeLabel(displayBytes),
                     style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
                 ]),
-                if (_checkingTrim || displayBytes > _maxVideoUploadBytes)
-                  Container(
-                    width: double.infinity,
-                    margin: const EdgeInsets.only(top: 8),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
-                    child: const Text(
-                      'Recorta este vídeo para poder subirlo. El tamaño máximo permitido es de 45 MB.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.black87, fontWeight: FontWeight.w600),
-                    ),
-                  ),
                 const SizedBox(height: 8),
                 TrimViewer(
                   trimmer: _trimmer,
