@@ -6551,10 +6551,16 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
     } finally {
       _exportingTrim = false;
       if (mounted && revision != _trimRevision) {
-        _trimDebounce?.cancel();
-        _trimDebounce = Timer(const Duration(milliseconds: 250), () {
-          _exportAndCheckTrim(_trimRevision);
-        });
+        final duration = _trimmer.videoPlayerController?.value.duration ?? Duration.zero;
+        final fullSelection = _startValue <= 1 &&
+            (_endValue - duration.inMilliseconds).abs() <= 150;
+        final originalSize = widget.file.existsSync() ? widget.file.lengthSync() : 0;
+        if (!(fullSelection && originalSize > 0 && originalSize <= _maxVideoUploadBytes)) {
+          _trimDebounce?.cancel();
+          _trimDebounce = Timer(const Duration(milliseconds: 250), () {
+            _exportAndCheckTrim(_trimRevision);
+          });
+        }
       }
     }
   }
@@ -6686,7 +6692,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
                   Text(_checkingTrim ? 'Comprobando…' : _sizeLabel(displayBytes),
                     style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
                 ]),
-                if (originalSize > _maxVideoUploadBytes || (_checkedBytes ?? 0) > _maxVideoUploadBytes)
+                if (_checkingTrim || displayBytes > _maxVideoUploadBytes)
                   Container(
                     width: double.infinity,
                     margin: const EdgeInsets.only(top: 8),
