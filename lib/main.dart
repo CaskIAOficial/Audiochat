@@ -6418,6 +6418,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
   Timer? _trimDebounce;
   int _trimRevision = 0;
   bool _exportingTrim = false;
+  bool _showVideoPreview = false;
   final Set<File> _temporaryExports = {};
   bool get _isVideo => widget.kind == 'video';
   bool get _canSend => !_sending && (!_isVideo || (!_checkingTrim &&
@@ -6664,7 +6665,28 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
                             ? Stack(
                                 fit: StackFit.expand,
                                 children: [
-                                  VideoViewer(trimmer: _trimmer),
+                                  if (_showVideoPreview)
+                                    VideoViewer(trimmer: _trimmer)
+                                  else
+                                    Center(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.video_file, size: 64, color: Colors.white70),
+                                          const SizedBox(height: 10),
+                                          OutlinedButton.icon(
+                                            onPressed: () => setState(() => _showVideoPreview = true),
+                                            icon: const Icon(Icons.play_arrow),
+                                            label: const Text('Previsualizar vídeo'),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          const Text(
+                                            'Puedes recortar el vídeo sin reproducirlo',
+                                            style: TextStyle(color: Colors.white60, fontSize: 12),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   if (_checkingTrim || displayBytes > _maxVideoUploadBytes)
                                     Center(
                                       child: Container(
@@ -6723,6 +6745,9 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
                 const SizedBox(height: 8),
                 TrimViewer(
                   trimmer: _trimmer,
+                  initialStartValue: _startValue,
+                  initialEndValue: _endValue,
+                  areaProperties: const TrimAreaProperties(thumbnailQuality: 10),
                   viewerHeight: 54,
                   viewerWidth: MediaQuery.of(context).size.width - 32,
                   onChangeStart: (value) => _onTrimChanged(start: value),
