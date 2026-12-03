@@ -34,6 +34,7 @@ const _releasesApi =
 // Versión disponible en GitHub; null cuando el móvil ya está actualizado.
 final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
+const _maxVideoUploadBytes = 45 * 1000 * 1000; // 45 MB decimales exactos
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
@@ -4222,8 +4223,9 @@ String quoteText(Map<String, dynamic> m) {
       return;
     }
     final length = await file.length();
-    if (length <= 0 || length > MediaService.maxFileBytes) {
-      snack(context, 'El archivo debe ocupar menos de 45 MB');
+    final maxBytes = kind == 'video' ? _maxVideoUploadBytes : MediaService.maxFileBytes;
+    if (length <= 0 || length > maxBytes) {
+      snack(context, 'El archivo debe ocupar como máximo 45 MB');
       return;
     }
     setState(() => _mediaBusy = true);
@@ -6415,11 +6417,12 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
   String? _trimMessage;
   Timer? _trimDebounce;
   int _trimRevision = 0;
+  bool _exportingTrim = false;
   final Set<File> _temporaryExports = {};
   bool get _isVideo => widget.kind == 'video';
   bool get _canSend => !_sending && (!_isVideo || (!_checkingTrim &&
       _readyVideoFile != null && _checkedBytes != null &&
-      _checkedBytes! <= MediaService.maxFileBytes));
+      _checkedBytes! <= _maxVideoUploadBytes));
 
   @override
   void initState() {
@@ -6436,7 +6439,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
       setState(() {
         _trimmerReady = true;
         _endValue = duration.inMilliseconds.toDouble();
-        if (originalBytes <= MediaService.maxFileBytes) {
+        if (originalBytes <= _maxVideoUploadBytes) {
           _readyVideoFile = widget.file;
           _checkedBytes = originalBytes;
           _trimMessage = 'Vídeo listo para enviar';
@@ -6465,15 +6468,15 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
         (_endValue - duration.inMilliseconds).abs() <= 150;
     final originalSize = widget.file.existsSync() ? widget.file.lengthSync() : 0;
     setState(() {
-      _checkingTrim = !fullSelection || originalSize > MediaService.maxFileBytes;
+      _checkingTrim = !fullSelection || originalSize > _maxVideoUploadBytes;
       _readyVideoFile = fullSelection && originalSize > 0 &&
-              originalSize <= MediaService.maxFileBytes ? widget.file : null;
+              originalSize <= _maxVideoUploadBytes ? widget.file : null;
       _checkedBytes = _readyVideoFile == null ? null : originalSize;
       _trimMessage = _checkingTrim
           ? 'Soltando el recorte… comprobando el tamaño real'
           : 'Vídeo listo para enviar';
     });
-    if (fullSelection && originalSize <= MediaService.maxFileBytes) return;
+    if (fullSelection && originalSize <= _maxVideoUploadBytes) return;
     _trimDebounce = Timer(const Duration(milliseconds: 850), () {
       _exportAndCheckTrim(revision);
     });
@@ -6481,6 +6484,8 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
 
   Future<void> _exportAndCheckTrim(int revision) async {
     if (!mounted || !_trimmerReady || revision != _trimRevision) return;
+    if (_exportingTrim) return;
+    _exportingTrim = true;
     setState(() {
       _checkingTrim = true;
       _readyVideoFile = null;
@@ -6514,7 +6519,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
       final actualBytes = await output.length();
       _temporaryExports.add(output);
       if (!mounted || revision != _trimRevision) return;
-      if (actualBytes > MediaService.maxFileBytes) {
+      if (actualBytes > _maxVideoUploadBytes) {
         setState(() {
           _checkingTrim = false;
           _readyVideoFile = null;
@@ -6543,6 +6548,14 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
         _readyVideoFile = null;
         _trimMessage = 'No se pudo comprobar el recorte. No se enviará.';
       });
+    } finally {
+      _exportingTrim = false;
+      if (mounted && revision != _trimRevision) {
+        _trimDebounce?.cancel();
+        _trimDebounce = Timer(const Duration(milliseconds: 250), () {
+          _exportAndCheckTrim(_trimRevision);
+        });
+      }
     }
   }
 
@@ -6586,9 +6599,9 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
   }
 
   String _sizeLabel(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1048576) return '${(bytes / 1024).toStringAsFixed(0)} KB';
-    return '${(bytes / 1048576).toStringAsFixed(2)} MB';
+    if (bytes < 1000) return '$bytes B';
+    if (bytes < 1000000) return '${(bytes / 1000).toStringAsFixed(0)} KB';
+    return '${(bytes / 1000000).toStringAsFixed(2)} MB';
   }
 
   @override
@@ -6673,7 +6686,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
                   Text(_checkingTrim ? 'Comprobando…' : _sizeLabel(displayBytes),
                     style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
                 ]),
-                if (originalSize > MediaService.maxFileBytes)
+                if (originalSize > _maxVideoUploadBytes || (_checkedBytes ?? 0) > _maxVideoUploadBytes)
                   Container(
                     width: double.infinity,
                     margin: const EdgeInsets.only(top: 8),
