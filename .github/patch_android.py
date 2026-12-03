@@ -65,6 +65,10 @@ s = s.replace("flutter.minSdkVersion", "23")  # el micrófono necesita API 23+
 # Java para evitar el error Gradle: Java 11 frente a Kotlin 17.
 s = s.replace("JavaVersion.VERSION_11", "JavaVersion.VERSION_17")
 # whisper_ggml requiere NDK 29; fijarlo evita que Gradle mezcle versiones.
+if is_kts:
+    s = s.replace("ndkVersion = flutter.ndkVersion", 'ndkVersion = "29.0.13113456"')
+else:
+    s = s.replace("ndkVersion flutter.ndkVersion", 'ndkVersion "29.0.13113456"')
 if "ndkVersion" not in s:
     s = re.sub(
         r"(android\s*\{)",
