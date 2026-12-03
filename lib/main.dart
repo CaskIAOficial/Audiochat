@@ -6277,13 +6277,13 @@ class _BubbleState extends State<Bubble> {
       await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
       await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
+      final playbackUrl = hasLocal ? null : await _resolveAudioPlaybackUrl(url!);
       try {
-        final playbackUrl = hasLocal ? null : await _resolveAudioPlaybackUrl(url!);
         await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(playbackUrl!));
       } catch (error) {
-        if (!hasLocal || url == null) rethrow;
+        if (!hasLocal || playbackUrl == null) rethrow;
         await p.stop();
-        await p.play(UrlSource(playbackUrl!));
+        await p.play(UrlSource(playbackUrl));
       }
       await p.setPlaybackRate(speed);
     }
