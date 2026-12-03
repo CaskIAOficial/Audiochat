@@ -4245,6 +4245,21 @@ String quoteText(Map<String, dynamic> m) {
     }
   }
 
+  Future<void> _previewAndSendMedia(String kind, File file, String filename) async {
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => MediaSendPreviewScreen(
+          file: file,
+          filename: filename,
+          kind: kind,
+          onSend: () => _uploadMediaFile(kind, file, filename),
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickAndSendMedia(String kind) async {
     if (_mediaBusy) return;
     snack(context, 'Tamaño máximo: 45 MB por archivo');
@@ -4260,7 +4275,7 @@ String quoteText(Map<String, dynamic> m) {
             ),
           ]);
     if (selectedFile == null) return;
-    await _uploadMediaFile(kind, File(selectedFile.path), selectedFile.name);
+    await _previewAndSendMedia(kind, File(selectedFile.path), selectedFile.name);
   }
 
   Future<void> _captureMedia(String kind) async {
@@ -4272,7 +4287,7 @@ String quoteText(Map<String, dynamic> m) {
           ? await picker.pickImage(source: ImageSource.camera, imageQuality: 92)
           : await picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 5));
       if (captured == null) return;
-      await _uploadMediaFile(kind, File(captured.path), captured.name);
+      await _previewAndSendMedia(kind, File(captured.path), captured.name);
     } catch (e) {
       if (mounted) snack(context, 'No se pudo abrir la cámara: $e');
     }
@@ -6364,6 +6379,204 @@ class _BubbleState extends State<Bubble> {
             ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// Revisión previa al envío: ningún archivo se sube hasta confirmar «Enviar».
+class MediaSendPreviewScreen extends StatefulWidget {
+  const MediaSendPreviewScreen({
+    super.key,
+    required this.file,
+    required this.filename,
+    required this.kind,
+    required this.onSend,
+  });
+
+  final File file;
+  final String filename;
+  final String kind;
+  final Future<void> Function() onSend;
+
+  @override
+  State<MediaSendPreviewScreen> createState() => _MediaSendPreviewScreenState();
+}
+
+class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
+  VideoPlayerController? _video;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.kind == 'video') {
+      final controller = VideoPlayerController.file(widget.file);
+      _video = controller;
+      controller.initialize().then((_) {
+        if (mounted) setState(() {});
+      }).catchError((Object error) {
+        debugPrint('Audiochat: no se pudo previsualizar el vídeo: $error');
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _video?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_sending) return;
+    setState(() => _sending = true);
+    try {
+      await widget.onSend();
+    } finally {
+      if (mounted) Navigator.of(context).pop();
+    }
+  }
+
+  String _sizeLabel(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1048576) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '${(bytes / 1048576).toStringAsFixed(1)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isPhoto = widget.kind == 'photo';
+    final isVideo = widget.kind == 'video';
+    final title = isPhoto ? 'Vista previa de foto' : isVideo ? 'Vista previa de vídeo' : 'Vista previa del documento';
+    final size = widget.file.existsSync() ? widget.file.lengthSync() : 0;
+    return Scaffold(
+      backgroundColor: const Color(0xFF100B18),
+      appBar: AppBar(
+        backgroundColor: kBarDark,
+        title: Text(title),
+        leading: IconButton(
+          tooltip: 'Cancelar',
+          onPressed: _sending ? null : () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.close),
+        ),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: Center(
+                child: isPhoto
+                    ? InteractiveViewer(
+                        minScale: 0.5,
+                        maxScale: 4,
+                        child: Image.file(
+                          widget.file,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 72, color: Colors.white54),
+                        ),
+                      )
+                    : isVideo
+                        ? (_video != null && _video!.value.isInitialized
+                            ? AspectRatio(
+                                aspectRatio: _video!.value.aspectRatio,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    VideoPlayer(_video!),
+                                    IconButton.filled(
+                                      onPressed: () {
+                                        setState(() {
+                                          if (_video!.value.isPlaying) {
+                                            _video!.pause();
+                                          } else {
+                                            _video!.play();
+                                          }
+                                        });
+                                      },
+                                      iconSize: 42,
+                                      icon: Icon(_video!.value.isPlaying ? Icons.pause : Icons.play_arrow),
+                                    ),
+                                    Positioned(
+                                      left: 12,
+                                      right: 12,
+                                      bottom: 8,
+                                      child: VideoProgressIndicator(_video!, allowScrubbing: true),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : const Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.video_file, size: 76, color: Colors.white70),
+                                  SizedBox(height: 12),
+                                  Text('Preparando vista previa…', style: TextStyle(color: Colors.white70)),
+                                ],
+                              ))
+                        : Padding(
+                            padding: const EdgeInsets.all(28),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.insert_drive_file, size: 88, color: kAccent),
+                                const SizedBox(height: 18),
+                                Text(
+                                  widget.filename,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(_sizeLabel(size), style: const TextStyle(color: Colors.white60)),
+                                const SizedBox(height: 8),
+                                const Text('Este documento todavía no se ha enviado.', style: TextStyle(color: Colors.white70)),
+                              ],
+                            ),
+                          ),
+              ),
+            ),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              decoration: const BoxDecoration(
+                color: kBarDark,
+                border: Border(top: BorderSide(color: Colors.white12)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _sending ? null : () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Cancelar'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white38),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _sending ? null : _send,
+                      icon: _sending
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.send),
+                      label: Text(_sending ? 'Enviando…' : 'Enviar'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: kAccent,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
