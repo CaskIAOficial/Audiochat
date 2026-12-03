@@ -2785,6 +2785,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final source = File(shared.path);
     if (!await source.exists() || await source.length() <= 0) {
       if (mounted) snack(context, 'WhatsApp no ha entregado un archivo de audio válido');
+      ReceiveSharingIntent.instance.reset();
       _shareImportDialogOpen = false;
       _promptNextSharedAudioImport();
       return;
@@ -2863,6 +2864,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     if (result == null) {
       _handledSharedAudioPaths.add(shared.path);
+      ReceiveSharingIntent.instance.reset();
       _shareImportDialogOpen = false;
       _promptNextSharedAudioImport();
       return;
@@ -2952,6 +2954,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'duration_ms': durationMs,
         'size_bytes': await localCopy.length(),
       });
+      try { await localCopy.delete(); } catch (_) {}
     } catch (_) {
       try { await sb.storage.from('audios').remove([storagePath]); } catch (_) {}
       rethrow;
