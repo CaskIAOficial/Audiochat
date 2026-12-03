@@ -116,7 +116,7 @@ class MediaService {
     String? sender,
     String? fileName,
     int? durationMs,
-    List<int>? bytes,
+    File? uploadFile,
   }) async {
     final client = HttpClient();
     try {
@@ -133,11 +133,13 @@ class MediaService {
       if (sender != null) request.headers.set('x-audiochat-sender', sender);
       if (fileName != null) request.headers.set('x-audiochat-filename', fileName);
       if (durationMs != null) request.headers.set('x-audiochat-duration-ms', '$durationMs');
-      request.headers.contentType = bytes == null
+      request.headers.contentType = uploadFile == null
           ? ContentType.json
           : ContentType.parse(mime ?? 'application/octet-stream');
-      if (bytes != null) {
-        request.add(bytes);
+      if (uploadFile != null) {
+        // Enviar desde disco por bloques: evita cargar hasta 45 MB completos
+        // en RAM de una sola vez, especialmente importante en móviles modestos.
+        await request.addStream(uploadFile.openRead());
       } else {
         request.write(mediaIds == null ? '{}' : jsonEncode({'media_ids': mediaIds}));
       }
@@ -245,13 +247,12 @@ class MediaService {
         try {
           final file = File(item['localPath'] as String);
           if (!await file.exists() || await file.length() == 0) break;
-          final bytes = await file.readAsBytes();
           await _request(
             action: 'upload', room: item['room'] as String,
             deviceId: item['deviceId'] as String, topicId: item['topicId'] as String,
             mediaId: item['mediaId'] as String, sender: item['sender'] as String,
             kind: item['kind'] as String, mime: item['mime'] as String,
-            fileName: item['fileName'] as String?, bytes: bytes,
+            fileName: item['fileName'] as String?, uploadFile: file,
           );
           queue.removeAt(0);
           await _writeUploadQueue(queue);
