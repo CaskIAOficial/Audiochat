@@ -6494,7 +6494,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
         endValue: _endValue,
         storageDir: StorageDir.temporaryDirectory,
         videoFolderName: 'audiochat_trimmed',
-        videoFileName: 'audiochat_\${DateTime.now().microsecondsSinceEpoch}',
+        videoFileName: 'audiochat_${DateTime.now().microsecondsSinceEpoch}',
         onSave: (path) {
           if (!completer.isCompleted) completer.complete(path);
         },
@@ -6561,7 +6561,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(result.isSuccess
             ? 'Vídeo original completo guardado en el dispositivo'
-            : 'No se pudo guardar el vídeo: \${result.errorMessage ?? 'error desconocido'}'),
+            : 'No se pudo guardar el vídeo: ${result.errorMessage ?? 'error desconocido'}'),
       ));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
@@ -6587,8 +6587,8 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
 
   String _sizeLabel(int bytes) {
     if (bytes < 1024) return '$bytes B';
-    if (bytes < 1048576) return '\${(bytes / 1024).toStringAsFixed(0)} KB';
-    return '\${(bytes / 1048576).toStringAsFixed(2)} MB';
+    if (bytes < 1048576) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '${(bytes / 1048576).toStringAsFixed(2)} MB';
   }
 
   @override
