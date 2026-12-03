@@ -16,6 +16,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -35,6 +36,7 @@ const _releasesApi =
 final ValueNotifier<int?> _availableUpdateVersion = ValueNotifier<int?>(null);
 const _storageLimit = 1024 * 1024 * 1024; // 1 GB del plan gratuito de Supabase
 const _maxVideoUploadBytes = 45 * 1000 * 1000; // 45 MB decimales exactos
+const _whatsappImportLabel = 'Importado de WhatsApp';
 const _defaultRetention = 20; // días que un audio está en el servidor
 const _reuploadDays = 7; // días en el servidor de un audio vuelto a subir
 final mediaService = MediaService.instance;
@@ -940,6 +942,27 @@ Future<void> _pumpDownloads() async {
   }
 }
 
+/// Convierte las URLs históricas de Storage en URLs firmadas cuando el
+/// objeto pertenece al bucket privado "audios". La URL guardada en messages
+/// sigue siendo estable; la URL firmada solo vive durante la reproducción/
+/// descarga y nunca se persiste.
+Future<String> _resolveAudioPlaybackUrl(String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return url;
+  final segments = uri.pathSegments;
+  final objectIndex = segments.indexOf('object');
+  if (objectIndex < 0 || objectIndex + 3 >= segments.length) return url;
+  final accessType = segments[objectIndex + 1];
+  final bucket = segments[objectIndex + 2];
+  if (bucket != 'audios' ||
+      !{'public', 'authenticated', 'sign'}.contains(accessType)) {
+    return url;
+  }
+  final storagePath = segments.skip(objectIndex + 3).join('/');
+  if (storagePath.isEmpty) return url;
+  return sb.storage.from('audios').createSignedUrl(storagePath, 3600);
+}
+
 Future<void> _download(String id, String url) async {
   final dst = await localFile(id);
   if (await dst.exists()) {
@@ -953,7 +976,8 @@ Future<void> _download(String id, String url) async {
   final part = File('${dst.path}.part');
   final client = HttpClient();
   try {
-    final req = await client.getUrl(Uri.parse(url));
+    final resolvedUrl = await _resolveAudioPlaybackUrl(url);
+    final req = await client.getUrl(Uri.parse(resolvedUrl));
     final res = await req.close().timeout(const Duration(seconds: 60));
     if (res.statusCode != 200) {
       await res.drain();
@@ -975,7 +999,8 @@ Future<void> _download(String id, String url) async {
 Future<bool> _urlAlive(String url) async {
   final client = HttpClient();
   try {
-    final req = await client.headUrl(Uri.parse(url));
+    final resolvedUrl = await _resolveAudioPlaybackUrl(url);
+    final req = await client.headUrl(Uri.parse(resolvedUrl));
     final res = await req.close();
     await res.drain();
     return res.statusCode == 200;
@@ -2240,12 +2265,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<String> _localTopicOrder = [];
   Timer? _automaticUpdateTimer;
   bool _autoResumeNavigationAttempted = false;
+  StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
+  final List<SharedMediaFile> _pendingSharedAudio = [];
+  final Set<String> _handledSharedAudioPaths = {};
+  bool _shareImportDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _localTopicOrder = prefs.getStringList('topic_order_$room') ?? <String>[];
+    _shareSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
+      _receiveSharedMedia,
+      onError: (Object error) => debugPrint('Audiochat: error al recibir audio compartido: $error'),
+    );
+    unawaited(ReceiveSharingIntent.instance.getInitialMedia().then((items) {
+      if (items.isNotEmpty) _receiveSharedMedia(items);
+    }).catchError((Object error) {
+      debugPrint('Audiochat: no se pudo leer el audio compartido al iniciar: $error');
+    }));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkForUpdatesAutomatically();
     });
@@ -2266,6 +2304,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
         _openPendingNotificationTopic();
         _ensureImportant();
+        _promptNextSharedAudioImport();
         unawaited(_syncAllMedia());
       }
     });
@@ -2727,7 +2766,230 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     subT?.cancel();
     subM?.cancel();
     subR?.cancel();
+    _shareSubscription?.cancel();
     super.dispose();
+  }
+
+  void _receiveSharedMedia(List<SharedMediaFile> items) {
+    for (final item in items) {
+      final path = item.path;
+      final lower = path.toLowerCase();
+      final mime = (item.mimeType ?? '').toLowerCase();
+      final isAudio = mime.startsWith('audio/') ||
+          lower.endsWith('.m4a') || lower.endsWith('.mp3') ||
+          lower.endsWith('.aac') || lower.endsWith('.wav') ||
+          lower.endsWith('.ogg') || lower.endsWith('.opus') ||
+          lower.endsWith('.3gp') || lower.endsWith('.amr');
+      if (isAudio && path.isNotEmpty &&
+          !_handledSharedAudioPaths.contains(path) &&
+          !_pendingSharedAudio.any((e) => e.path == path)) {
+        _pendingSharedAudio.add(item);
+      }
+    }
+    _promptNextSharedAudioImport();
+  }
+
+  void _promptNextSharedAudioImport() {
+    if (!mounted || !topicsLoaded || _shareImportDialogOpen ||
+        _pendingSharedAudio.isEmpty) return;
+    _shareImportDialogOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_importNextSharedAudio());
+      else _shareImportDialogOpen = false;
+    });
+  }
+
+  Future<void> _importNextSharedAudio() async {
+    if (!mounted || _pendingSharedAudio.isEmpty) {
+      _shareImportDialogOpen = false;
+      return;
+    }
+    final shared = _pendingSharedAudio.removeAt(0);
+    final source = File(shared.path);
+    if (!await source.exists() || await source.length() <= 0) {
+      if (mounted) snack(context, 'WhatsApp no ha entregado un archivo de audio válido');
+      ReceiveSharingIntent.instance.reset();
+      _shareImportDialogOpen = false;
+      _promptNextSharedAudioImport();
+      return;
+    }
+
+    final dedicated = topics.where((t) =>
+      (t['name'] ?? '').toString().trim().toLowerCase() == 'importados de whatsapp').toList();
+    final initialTopic = dedicated.isNotEmpty
+        ? dedicated.first['id'].toString()
+        : (topics.isNotEmpty ? topics.first['id'].toString() : '');
+    final senderGuess = messages.where((m) => !isMineMessage(m))
+        .map((m) => (m['sender_name'] ?? '').toString().trim())
+        .where((name) => name.isNotEmpty).toList();
+    final senderController = TextEditingController(
+      text: senderGuess.isEmpty ? 'Amigo' : senderGuess.last,
+    );
+    String selectedTopic = initialTopic;
+    const createDedicatedTopic = '__create_imported_whatsapp__';
+    final result = await showDialog<Map<String, String>?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Importar audio de WhatsApp'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('El audio aparecerá como recibido de tu amigo. Elige el tema donde guardarlo.'),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: selectedTopic,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Tema de destino'),
+                items: [
+                  for (final topic in topics)
+                    DropdownMenuItem<String>(
+                      value: topic['id'].toString(),
+                      child: Text('${topic['emoji'] ?? '💬'} ${topic['name']}'),
+                    ),
+                  if (dedicated.isEmpty)
+                    const DropdownMenuItem<String>(
+                      value: createDedicatedTopic,
+                      child: Text('＋ Crear «Importados de WhatsApp»'),
+                    ),
+                ],
+                onChanged: (value) => setDialogState(() => selectedTopic = value ?? selectedTopic),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: senderController,
+                decoration: const InputDecoration(labelText: 'Nombre de tu amigo en WhatsApp'),
+                textCapitalization: TextCapitalization.words,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final sender = senderController.text.trim();
+                if (sender.isEmpty || selectedTopic.isEmpty) return;
+                if (myName.trim().isNotEmpty && sender.toLowerCase() == myName.trim().toLowerCase()) {
+                  snack(dialogContext, 'Escribe el nombre de tu amigo, no tu propio nombre');
+                  return;
+                }
+                Navigator.pop(dialogContext, {
+                  'topic': selectedTopic,
+                  'sender': sender,
+                });
+              },
+              child: const Text('Importar audio'),
+            ),
+          ],
+        ),
+      ),
+    );
+    senderController.dispose();
+    if (!mounted) return;
+    if (result == null) {
+      _handledSharedAudioPaths.add(shared.path);
+      ReceiveSharingIntent.instance.reset();
+      _shareImportDialogOpen = false;
+      _promptNextSharedAudioImport();
+      return;
+    }
+
+    try {
+      var topicId = result['topic']!;
+      if (topicId == createDedicatedTopic) {
+        final inserted = await sb.from('topics').insert({
+          'room': room,
+          'name': 'Importados de WhatsApp',
+          'emoji': '🟢',
+        }).select('id,name,emoji').single();
+        topicId = inserted['id'].toString();
+        if (mounted) setState(() => topics = sorted([...topics, Map<String, dynamic>.from(inserted)]));
+      }
+      await _saveWhatsAppAudio(
+        source: source,
+        topicId: topicId,
+        senderName: result['sender']!,
+        mimeType: shared.mimeType,
+      );
+      _handledSharedAudioPaths.add(shared.path);
+      if (mounted) snack(context, 'Audio importado en el tema seleccionado');
+    } catch (error) {
+      if (mounted) snack(context, 'No se pudo importar el audio. El original de WhatsApp no se ha modificado: $error');
+    } finally {
+      _shareImportDialogOpen = false;
+      ReceiveSharingIntent.instance.reset();
+      _promptNextSharedAudioImport();
+    }
+  }
+
+  Future<void> _saveWhatsAppAudio({
+    required File source,
+    required String topicId,
+    required String senderName,
+    String? mimeType,
+  }) async {
+    final id = newUuid();
+    final leaf = source.uri.pathSegments.isEmpty ? '' : source.uri.pathSegments.last;
+    final dot = leaf.lastIndexOf('.');
+    final rawExtension = dot >= 0 ? leaf.substring(dot + 1) : '';
+    final extension = rawExtension.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '').isEmpty
+        ? ((mimeType ?? '').contains('ogg') ? 'ogg' : (mimeType ?? '').contains('mpeg') ? 'mp3' : 'm4a')
+        : rawExtension.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final support = await getApplicationSupportDirectory();
+    final imports = Directory('${support.path}/whatsapp_imports');
+    await imports.create(recursive: true);
+    final localCopy = File('${imports.path}/$id.$extension');
+    await source.copy(localCopy.path); // conserva el archivo original de WhatsApp
+    final probe = AudioPlayer();
+    var durationMs = 0;
+    try {
+      await probe.setSourceDeviceFile(localCopy.path);
+      durationMs = (await probe.getDuration() ?? Duration.zero).inMilliseconds;
+    } catch (error) {
+      debugPrint('Audiochat: no se pudo leer la duración del audio importado: $error');
+    } finally {
+      await probe.dispose();
+    }
+    final contentType = (mimeType != null && mimeType.startsWith('audio/'))
+        ? mimeType.split(';').first.trim()
+        : switch (extension) {
+            'opus' || 'ogg' => 'audio/ogg',
+            'mp3' => 'audio/mpeg',
+            'wav' => 'audio/wav',
+            'aac' => 'audio/aac',
+            '3gp' || 'amr' => 'audio/3gpp',
+            _ => 'audio/mp4',
+          };
+    final storagePath = '$topicId/${id}_whatsapp.$extension';
+    await sb.storage.from('audios').upload(
+      storagePath,
+      localCopy,
+      fileOptions: FileOptions(contentType: contentType, upsert: false),
+    );
+    final audioUrl = sb.storage.from('audios').getPublicUrl(storagePath);
+    try {
+      await sb.from('messages').insert({
+        'id': id,
+        'room': room,
+        'topic_id': topicId,
+        'sender_id': 'whatsapp-$id',
+        'sender_user_id': null, // anula el default auth.uid(): este mensaje procede del amigo
+        'sender_name': senderName,
+        'kind': 'audio',
+        'body': _whatsappImportLabel,
+        'audio_url': audioUrl,
+        'duration_ms': durationMs,
+        'size_bytes': await localCopy.length(),
+      });
+      try { await localCopy.delete(); } catch (_) {}
+    } catch (_) {
+      try { await sb.storage.from('audios').remove([storagePath]); } catch (_) {}
+      rethrow;
+    }
   }
 
   void _forgetTopic(String id) {
@@ -4285,16 +4547,60 @@ String quoteText(Map<String, dynamic> m) {
 
   Future<void> _captureMedia(String kind) async {
     if (_mediaBusy) return;
-    snack(context, 'Tamaño máximo: 45 MB por archivo');
+    if (kind == 'photo') {
+      snack(context, 'La foto se guardará al terminar de hacerla');
+    } else {
+      snack(context, 'Puedes grabar vídeos grandes; para enviarlos tendrás que recortarlos a 45 MB.');
+    }
     try {
       final picker = ImagePicker();
       final XFile? captured = kind == 'photo'
           ? await picker.pickImage(source: ImageSource.camera, imageQuality: 92)
           : await picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 5));
       if (captured == null) return;
-      await _previewAndSendMedia(kind, File(captured.path), captured.name);
+
+      final original = File(captured.path);
+      if (kind == 'video') {
+        // image_picker devuelve el archivo original de la grabación cuando la
+        // cámara nativa termina. Primero lo persistimos en la galería; después
+        // el visor trabaja con ese archivo de disco (captured.path), nunca con
+        // una copia completa en memoria. Si falla la copia a galería, no se
+        // elimina ni se descarta el original: todavía se puede revisar/recortar.
+        try {
+          if (!await original.exists()) {
+            throw FileSystemException('La grabación no está disponible', captured.path);
+          }
+          final originalBytes = await original.length();
+          if (originalBytes <= 0) {
+            throw FileSystemException('La grabación está vacía', captured.path);
+          }
+          final saved = await SaverGallery.saveFile(
+            filePath: original.path,
+            skipIfExists: false,
+            fileName: captured.name,
+            androidRelativePath: 'Movies/Audiochat',
+          );
+          if (!saved.isSuccess) {
+            throw FileSystemException(
+              saved.errorMessage ?? 'No se pudo guardar en la galería',
+              captured.path,
+            );
+          }
+          if (mounted) snack(context, 'Vídeo original guardado en la galería. Abriendo el recortador…');
+        } catch (saveError) {
+          debugPrint('Audiochat: no se pudo guardar automáticamente el vídeo en galería: $saveError');
+          if (mounted) {
+            snack(context, 'No se pudo guardar en la galería, pero el original sigue disponible para recortarlo.');
+          }
+        }
+      }
+
+      if (!await original.exists() || await original.length() <= 0) {
+        throw FileSystemException('El archivo original no está disponible', captured.path);
+      }
+      await _previewAndSendMedia(kind, original, captured.name);
     } catch (e) {
-      if (mounted) snack(context, 'No se pudo abrir la cámara: $e');
+      if (mounted) snack(context, 'No se pudo finalizar la captura: $e');
     }
   }
 
@@ -5823,7 +6129,8 @@ class _BubbleState extends State<Bubble> {
       await p.stop();
       _sharedPlayingMessageId = id;
       _sharedPlayingTopicId = widget.m['topic_id'] as String;
-      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(url!));
+      final playbackUrl = hasLocal ? null : await _resolveAudioPlaybackUrl(url!);
+      await p.play(hasLocal ? DeviceFileSource(file.path) : UrlSource(playbackUrl!));
       await p.seek(Duration(milliseconds: savedPosition));
       await p.setPlaybackRate(speed);
       if (mounted) {
@@ -5971,12 +6278,13 @@ class _BubbleState extends State<Bubble> {
       await prefs.setString(_savedPlaybackTopicKey, widget.m['topic_id'] as String);
       await prefs.setInt(_savedPlaybackPositionKey, 0);
       if (mounted) setState(() { playing = false; pos = Duration.zero; });
+      final playbackUrl = hasLocal ? null : await _resolveAudioPlaybackUrl(url!);
       try {
-        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(url!));
+        await p.play(hasLocal ? DeviceFileSource(f.path) : UrlSource(playbackUrl!));
       } catch (error) {
-        if (!hasLocal || url == null) rethrow;
+        if (!hasLocal || playbackUrl == null) rethrow;
         await p.stop();
-        await p.play(UrlSource(url));
+        await p.play(UrlSource(playbackUrl));
       }
       await p.setPlaybackRate(speed);
     }
@@ -6085,7 +6393,10 @@ class _BubbleState extends State<Bubble> {
         ? fmtBytes(audioBytes(m))
         : fmtBytes(utf8.encode('${m['body'] ?? ''}').length);
 
-    final bg = bubbleColor(m['topic_id'] as String, mine);
+    final importedWhatsapp = isAudio && m['body'] == _whatsappImportLabel;
+    final bg = importedWhatsapp
+        ? const Color(0xFF174B35)
+        : bubbleColor(m['topic_id'] as String, mine);
     final radius = BorderRadius.only(
       topLeft: Radius.circular(mine ? 14 : 3),
       topRight: Radius.circular(mine ? 3 : 14),
@@ -6262,7 +6573,7 @@ class _BubbleState extends State<Bubble> {
                             onPressed: _toggle,
                             color: blinkNow
                                 ? Color.lerp(Colors.white, Colors.redAccent, bt)
-                                : null,
+                                : (importedWhatsapp ? Colors.lightGreenAccent : null),
                             icon: Icon(
                                 playing ? Icons.pause_circle : Icons.play_circle),
                             iconSize: 36,
@@ -6274,9 +6585,11 @@ class _BubbleState extends State<Bubble> {
                             child: SliderTheme(
                               data: SliderTheme.of(context).copyWith(
                                 trackHeight: 3,
-                                thumbColor: (isHeard(id) || playing)
-                                    ? Theme.of(context).colorScheme.primary
-                                    : Colors.grey,
+                                thumbColor: importedWhatsapp
+                                    ? Colors.lightGreenAccent
+                                    : (isHeard(id) || playing)
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Colors.grey,
                                 thumbShape: const RoundSliderThumbShape(
                                     enabledThumbRadius: 6),
                                 overlayShape: const RoundSliderOverlayShape(
@@ -6364,6 +6677,12 @@ class _BubbleState extends State<Bubble> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (importedWhatsapp) ...[
+                        const Icon(Icons.download_done, size: 13, color: Colors.lightGreenAccent),
+                        const SizedBox(width: 3),
+                        const Text('Importado de WhatsApp · ',
+                            style: TextStyle(fontSize: 11, color: Colors.lightGreenAccent)),
+                      ],
                       Text(
                         isAudio
                             ? '${fmt(pos.inSeconds)} / ${fmt(dur.inSeconds)} · $sizeLabel · $time'

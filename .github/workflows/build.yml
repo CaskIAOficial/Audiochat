@@ -67,8 +67,67 @@ jobs:
 
       - run: flutter pub get
 
-      # La siguiente versión siempre es la última Release publicada + 1.
-      # Los APK de PR y los de main comparten la misma numeración secuencial.
+      # receive_sharing_intent 1.8.1 compila Kotlin a JVM 17 pero no declara
+      # compileOptions Java; Gradle aplica Java 11 por defecto y rechaza la tarea.
+      # Insertar compileOptions con operaciones de texto, sin regex ni escapes YAML.
+      - name: Configurar Java 17 en receive_sharing_intent
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import glob
+          import sys
+
+          paths = glob.glob(str(Path.home() / ".pub-cache/hosted/pub.dev/receive_sharing_intent-*/android/build.gradle"))
+          if len(paths) != 1:
+              print(f"ERROR: se esperaba un único build.gradle del plugin; encontrados={len(paths)}", file=sys.stderr)
+              sys.exit(1)
+
+          path = Path(paths[0])
+          content = path.read_text(encoding="utf-8")
+          marker = "android {"
+          android_start = content.find(marker)
+          if android_start < 0:
+              print(f"ERROR: no se encontró el bloque android {{ en {path}}}", file=sys.stderr)
+              sys.exit(1)
+
+          android_open = android_start + len(marker)
+          depth = 1
+          pos = android_open
+          while pos < len(content) and depth:
+              if content[pos] == "{":
+                  depth += 1
+              elif content[pos] == "}":
+                  depth -= 1
+              pos += 1
+          if depth != 0:
+              print("ERROR: bloque android incompleto; no se modifica", file=sys.stderr)
+              sys.exit(1)
+
+          android_body = content[android_open:pos - 1]
+          compile_marker = "compileOptions {"
+          if compile_marker in android_body:
+              print("ERROR: compileOptions ya existe; se requiere revisión explícita", file=sys.stderr)
+              sys.exit(1)
+
+          java17 = """
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          """
+          content = content[:android_open] + java17 + content[android_open:]
+          path.write_text(content, encoding="utf-8")
+
+          check = path.read_text(encoding="utf-8")
+          required = (
+              "sourceCompatibility JavaVersion.VERSION_17",
+              "targetCompatibility JavaVersion.VERSION_17",
+          )
+          if not all(item in check for item in required):
+              print("ERROR: no se pudo verificar Java 17 en ambas opciones", file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: compileOptions Java 17 verificado en {path}")
+          PY
       - name: Compilar APK
         id: version
         run: |

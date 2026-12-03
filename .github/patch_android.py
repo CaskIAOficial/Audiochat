@@ -27,6 +27,66 @@ queries = """    <queries>
 if "android.permission.RECORD_AUDIO" not in text:
     text = text.replace("<application", perms + queries + "    <application", 1)
 text = re.sub(r'android:label="[^"]*"', 'android:label="Audios"', text, count=1)
+# Busca y modifica exclusivamente el bloque de MainActivity. Se evita depender
+# del orden de atributos del manifest generado por cada versión de Flutter.
+activity_start = 0
+activity_block = None
+while True:
+    candidate = text.find("<activity", activity_start)
+    if candidate < 0:
+        break
+    tag_end = text.find(">", candidate)
+    if tag_end < 0:
+        break
+    opening_tag = text[candidate:tag_end + 1]
+    if "MainActivity" in opening_tag:
+        close_tag = text.find("</activity>", tag_end)
+        if close_tag < 0:
+            sys.exit("MainActivity no tiene cierre </activity> en AndroidManifest.xml")
+        activity_block = (candidate, tag_end + 1, close_tag)
+        break
+    activity_start = tag_end + 1
+
+if activity_block is None:
+    sys.exit("No se encontró MainActivity en AndroidManifest.xml")
+
+block_start, tag_end, close_start = activity_block
+opening_tag = text[block_start:tag_end]
+if re.search(r'android:launchMode="[^"]*"', opening_tag):
+    opening_tag = re.sub(
+        r'android:launchMode="[^"]*"',
+        'android:launchMode="singleTask"',
+        opening_tag,
+        count=1,
+    )
+else:
+    opening_tag = opening_tag[:-1] + ' android:launchMode="singleTask">'
+block_body = text[tag_end:close_start]
+if "android.intent.action.SEND" not in block_body:
+    block_body += '''
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+'''
+text = text[:block_start] + opening_tag + block_body + text[close_start:]
+
+# Verificación sobre el bloque ya modificado, sin asumir el orden de atributos.
+verify_start = text.find("<activity", block_start)
+verify_tag_end = text.find(">", verify_start)
+verify_close = text.find("</activity>", verify_tag_end)
+verified_block = text[verify_start:verify_close]
+if ('android:launchMode="singleTask"' not in text[verify_start:verify_tag_end] or
+    'android.intent.action.SEND' not in verified_block or
+    'android.intent.action.SEND_MULTIPLE' not in verified_block or
+    'android:mimeType="audio/*"' not in verified_block):
+    sys.exit("No se pudieron configurar los intents SEND/SEND_MULTIPLE de audio en MainActivity")
 manifest.write_text(text, encoding="utf-8")
 
 # 2) Gradle (Kotlin DSL o Groovy según la versión de Flutter)
@@ -41,6 +101,22 @@ else:
 
 s = g.read_text(encoding="utf-8")
 s = s.replace("flutter.minSdkVersion", "23")  # el micrófono necesita API 23+
+
+# receive_sharing_intent compila Kotlin con JVM 17. Alinear también
+# Java para evitar el error Gradle: Java 11 frente a Kotlin 17.
+s = s.replace("JavaVersion.VERSION_11", "JavaVersion.VERSION_17")
+# whisper_ggml requiere NDK 29; fijarlo evita que Gradle mezcle versiones.
+if is_kts:
+    s = s.replace("ndkVersion = flutter.ndkVersion", 'ndkVersion = "29.0.13113456"')
+else:
+    s = s.replace("ndkVersion flutter.ndkVersion", 'ndkVersion "29.0.13113456"')
+if "ndkVersion" not in s:
+    s = re.sub(
+        r"(android\s*\{)",
+        r'\1\n    ndkVersion = "29.0.13113456"' if is_kts else r'\1\n    ndkVersion "29.0.13113456"',
+        s,
+        count=1,
+    )
 
 if is_kts:
     if "isCoreLibraryDesugaringEnabled" not in s:
