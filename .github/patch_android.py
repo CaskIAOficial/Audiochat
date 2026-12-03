@@ -157,9 +157,12 @@ lint_kts = """
 // No modificar las tareas Java de los demás módulos Android.
 subprojects {
     if (name == "receive_sharing_intent") {
-        tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
-            sourceCompatibility = "17"
-            targetCompatibility = "17"
+        // Aplicar después de evaluar el plugin: su build.gradle fija Java 11.
+        afterEvaluate {
+            tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
+                sourceCompatibility = "17"
+                targetCompatibility = "17"
+            }
         }
     }
 }
@@ -176,9 +179,12 @@ lint_groovy = """
 // No modificar las tareas Java de los demás módulos Android.
 subprojects {
     if (name == 'receive_sharing_intent') {
-        tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
-            sourceCompatibility = '17'
-            targetCompatibility = '17'
+        // Aplicar después de evaluar el plugin: su build.gradle fija Java 11.
+        afterEvaluate {
+            tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                sourceCompatibility = '17'
+                targetCompatibility = '17'
+            }
         }
     }
 }
