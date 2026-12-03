@@ -27,15 +27,36 @@ queries = """    <queries>
 if "android.permission.RECORD_AUDIO" not in text:
     text = text.replace("<application", perms + queries + "    <application", 1)
 text = re.sub(r'android:label="[^"]*"', 'android:label="Audios"', text, count=1)
-activity_matches = list(re.finditer(r'<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>', text))
-if len(activity_matches) != 1:
-    sys.exit(f"Se esperaba una única MainActivity en AndroidManifest.xml; encontradas: {len(activity_matches)}")
-activity_tag = activity_matches[0].group(0)
-if 'android:launchMode=' not in activity_tag:
-    updated_tag = activity_tag[:-1] + ' android:launchMode="singleTask">'
-    text = text.replace(activity_tag, updated_tag, 1)
-if 'android.intent.action.SEND' not in text:
-    filters = '''
+# Busca y modifica exclusivamente el bloque de MainActivity. Se evita depender
+# del orden de atributos del manifest generado por cada versión de Flutter.
+activity_start = 0
+activity_block = None
+while True:
+    candidate = text.find("<activity", activity_start)
+    if candidate < 0:
+        break
+    tag_end = text.find(">", candidate)
+    if tag_end < 0:
+        break
+    opening_tag = text[candidate:tag_end + 1]
+    if "MainActivity" in opening_tag:
+        close_tag = text.find("</activity>", tag_end)
+        if close_tag < 0:
+            sys.exit("MainActivity no tiene cierre </activity> en AndroidManifest.xml")
+        activity_block = (candidate, tag_end + 1, close_tag)
+        break
+    activity_start = tag_end + 1
+
+if activity_block is None:
+    sys.exit("No se encontró MainActivity en AndroidManifest.xml")
+
+block_start, tag_end, close_start = activity_block
+opening_tag = text[block_start:tag_end]
+if "android:launchMode=" not in opening_tag:
+    opening_tag = opening_tag[:-1] + ' android:launchMode="singleTask">'
+block_body = text[tag_end:close_start]
+if "android.intent.action.SEND" not in block_body:
+    block_body += '''
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -47,11 +68,17 @@ if 'android.intent.action.SEND' not in text:
                 <data android:mimeType="audio/*" />
             </intent-filter>
 '''
-    text = text.replace('</activity>', filters + '        </activity>', 1)
+text = text[:block_start] + opening_tag + block_body + text[close_start:]
 
-# No permitir que CI pase si Android no puede dirigir el audio compartido a MainActivity.
-verify = re.search(r'<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*android:launchMode="singleTask"[^>]*>', text)
-if not verify or 'android.intent.action.SEND' not in text or 'android.intent.action.SEND_MULTIPLE' not in text or 'android:mimeType="audio/*"' not in text:
+# Verificación sobre el bloque ya modificado, sin asumir el orden de atributos.
+verify_start = text.find("<activity", block_start)
+verify_tag_end = text.find(">", verify_start)
+verify_close = text.find("</activity>", verify_tag_end)
+verified_block = text[verify_start:verify_close]
+if ('android:launchMode="singleTask"' not in text[verify_start:verify_tag_end] or
+    'android.intent.action.SEND' not in verified_block or
+    'android.intent.action.SEND_MULTIPLE' not in verified_block or
+    'android:mimeType="audio/*"' not in verified_block):
     sys.exit("No se pudieron configurar los intents SEND/SEND_MULTIPLE de audio en MainActivity")
 manifest.write_text(text, encoding="utf-8")
 
