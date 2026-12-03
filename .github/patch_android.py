@@ -153,19 +153,6 @@ else:
 top_kts = pathlib.Path("android/build.gradle.kts")
 top_groovy = pathlib.Path("android/build.gradle")
 lint_kts = """
-// receive_sharing_intent usa Kotlin JVM 17; alinear Java solo en ese plugin.
-// No modificar las tareas Java de los demás módulos Android.
-subprojects {
-    if (name == "receive_sharing_intent") {
-        // Aplicar después de evaluar el plugin: su build.gradle fija Java 11.
-        afterEvaluate {
-            tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
-                sourceCompatibility = "17"
-                targetCompatibility = "17"
-            }
-        }
-    }
-}
 allprojects {
     tasks.configureEach {
         if (name.contains("lintVital", ignoreCase = true)) {
@@ -175,19 +162,6 @@ allprojects {
 }
 """
 lint_groovy = """
-// receive_sharing_intent usa Kotlin JVM 17; alinear Java solo en ese plugin.
-// No modificar las tareas Java de los demás módulos Android.
-subprojects {
-    if (name == 'receive_sharing_intent') {
-        // Aplicar después de evaluar el plugin: su build.gradle fija Java 11.
-        afterEvaluate {
-            tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
-                sourceCompatibility = '17'
-                targetCompatibility = '17'
-            }
-        }
-    }
-}
 allprojects {
     tasks.configureEach { t ->
         if (t.name.toLowerCase().contains('lintvital')) {
