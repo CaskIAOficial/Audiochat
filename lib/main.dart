@@ -2848,10 +2848,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             FilledButton(
               onPressed: () {
-                if (senderController.text.trim().isEmpty || selectedTopic.isEmpty) return;
+                final sender = senderController.text.trim();
+                if (sender.isEmpty || selectedTopic.isEmpty) return;
+                if (myName.trim().isNotEmpty && sender.toLowerCase() == myName.trim().toLowerCase()) {
+                  snack(dialogContext, 'Escribe el nombre de tu amigo, no tu propio nombre');
+                  return;
+                }
                 Navigator.pop(dialogContext, {
                   'topic': selectedTopic,
-                  'sender': senderController.text.trim(),
+                  'sender': sender,
                 });
               },
               child: const Text('Importar audio'),
@@ -2905,9 +2910,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String? mimeType,
   }) async {
     final id = newUuid();
-    final extension = source.path.contains('.')
-        ? source.path.split('.').last.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '')
-        : 'm4a';
+    final leaf = source.uri.pathSegments.isEmpty ? '' : source.uri.pathSegments.last;
+    final dot = leaf.lastIndexOf('.');
+    final rawExtension = dot >= 0 ? leaf.substring(dot + 1) : '';
+    final extension = rawExtension.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '').isEmpty
+        ? ((mimeType ?? '').contains('ogg') ? 'ogg' : (mimeType ?? '').contains('mpeg') ? 'mp3' : 'm4a')
+        : rawExtension.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
     final support = await getApplicationSupportDirectory();
     final imports = Directory('${support.path}/whatsapp_imports');
     await imports.create(recursive: true);
@@ -2924,7 +2932,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await probe.dispose();
     }
     final contentType = (mimeType != null && mimeType.startsWith('audio/'))
-        ? mimeType
+        ? mimeType.split(';').first.trim()
         : switch (extension) {
             'opus' || 'ogg' => 'audio/ogg',
             'mp3' => 'audio/mpeg',
