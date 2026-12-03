@@ -88,8 +88,8 @@ jobs:
               lines = content.splitlines(keepends=True)
               changed = 0
               for index, line in enumerate(lines):
-                  if re.search(r"\\b(sourceCompatibility|targetCompatibility)\\b", line):
-                      updated, count = re.subn(r"JavaVersion\\.VERSION_11\\b", "JavaVersion.VERSION_17", line)
+                  if re.search(r"\b(sourceCompatibility|targetCompatibility)\b", line):
+                      updated, count = re.subn(r"JavaVersion\.VERSION_11\b", "JavaVersion.VERSION_17", line)
                       if count:
                           lines[index] = updated
                           changed += count
