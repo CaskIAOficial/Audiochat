@@ -2258,7 +2258,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     unawaited(ReceiveSharingIntent.instance.getInitialMedia().then((items) {
       if (items.isNotEmpty) _receiveSharedMedia(items);
-      ReceiveSharingIntent.instance.reset();
     }).catchError((Object error) {
       debugPrint('Audiochat: no se pudo leer el audio compartido al iniciar: $error');
     }));
@@ -2945,6 +2944,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'room': room,
         'topic_id': topicId,
         'sender_id': 'whatsapp-$id',
+        'sender_user_id': null, // anula el default auth.uid(): este mensaje procede del amigo
         'sender_name': senderName,
         'kind': 'audio',
         'body': _whatsappImportLabel,
