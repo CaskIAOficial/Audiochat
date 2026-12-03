@@ -52,7 +52,14 @@ if activity_block is None:
 
 block_start, tag_end, close_start = activity_block
 opening_tag = text[block_start:tag_end]
-if "android:launchMode=" not in opening_tag:
+if re.search(r'android:launchMode="[^"]*"', opening_tag):
+    opening_tag = re.sub(
+        r'android:launchMode="[^"]*"',
+        'android:launchMode="singleTask"',
+        opening_tag,
+        count=1,
+    )
+else:
     opening_tag = opening_tag[:-1] + ' android:launchMode="singleTask">'
 block_body = text[tag_end:close_start]
 if "android.intent.action.SEND" not in block_body:
