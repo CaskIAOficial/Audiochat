@@ -153,10 +153,10 @@ else:
 top_kts = pathlib.Path("android/build.gradle.kts")
 top_groovy = pathlib.Path("android/build.gradle")
 lint_kts = """
-// Algunos plugins fijan Java 11 mientras Kotlin usa JVM 17.
-// Forzar Java 17 en todas las tareas Java, también las de subproyectos.
-gradle.projectsEvaluated {
-    allprojects {
+// receive_sharing_intent usa Kotlin JVM 17; alinear Java solo en ese plugin.
+// No modificar las tareas Java de los demás módulos Android.
+subprojects {
+    if (name == "receive_sharing_intent") {
         tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
             sourceCompatibility = "17"
             targetCompatibility = "17"
@@ -172,10 +172,10 @@ allprojects {
 }
 """
 lint_groovy = """
-// Algunos plugins fijan Java 11 mientras Kotlin usa JVM 17.
-// Forzar Java 17 en todas las tareas Java, también las de subproyectos.
-gradle.projectsEvaluated {
-    allprojects {
+// receive_sharing_intent usa Kotlin JVM 17; alinear Java solo en ese plugin.
+// No modificar las tareas Java de los demás módulos Android.
+subprojects {
+    if (name == 'receive_sharing_intent') {
         tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
             sourceCompatibility = '17'
             targetCompatibility = '17'
