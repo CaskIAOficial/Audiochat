@@ -999,7 +999,8 @@ Future<void> _download(String id, String url) async {
 Future<bool> _urlAlive(String url) async {
   final client = HttpClient();
   try {
-    final req = await client.headUrl(Uri.parse(url));
+    final resolvedUrl = await _resolveAudioPlaybackUrl(url);
+    final req = await client.headUrl(Uri.parse(resolvedUrl));
     final res = await req.close();
     await res.drain();
     return res.statusCode == 200;
