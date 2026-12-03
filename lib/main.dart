@@ -5987,6 +5987,64 @@ class _BubbleState extends State<Bubble> {
     return Icon(seen ? Icons.done_all : Icons.done, size: 14, color: c);
   }
 
+  Future<void> _openMessageLink(String value) async {
+    final target = value.startsWith('www.') ? 'https://$value' : value;
+    final uri = Uri.tryParse(target);
+    if (uri == null || !uri.hasScheme || !uri.hasAuthority) {
+      snack(context, 'Este enlace no es válido');
+      return;
+    }
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        snack(context, 'No hay ninguna aplicación disponible para abrir este enlace');
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo abrir el enlace: $e');
+    }
+  }
+
+  Widget _linkifiedMessage(String value) {
+    final expression = RegExp(r'(https?://[^\s]+|www\.[^\s]+)', caseSensitive: false);
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final match in expression.allMatches(value)) {
+      final raw = match.group(0)!;
+      var link = raw;
+      while (link.isNotEmpty && '.,!?;:)]}'.contains(link[link.length - 1])) {
+        link = link.substring(0, link.length - 1);
+      }
+      if (link.isEmpty) continue;
+      if (match.start > cursor) {
+        spans.add(TextSpan(text: value.substring(cursor, match.start)));
+      }
+      spans.add(WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => unawaited(_openMessageLink(link)),
+          child: Text(
+            link,
+            style: const TextStyle(
+              fontSize: 16,
+              color: Colors.lightBlueAccent,
+              decoration: TextDecoration.underline,
+              decorationColor: Colors.lightBlueAccent,
+            ),
+          ),
+        ),
+      ));
+      final punctuation = raw.substring(link.length);
+      if (punctuation.isNotEmpty) spans.add(TextSpan(text: punctuation));
+      cursor = match.end;
+    }
+    if (cursor < value.length) spans.add(TextSpan(text: value.substring(cursor)));
+    if (spans.isEmpty) spans.add(TextSpan(text: value));
+    return Text.rich(TextSpan(children: spans),
+      style: const TextStyle(fontSize: 16));
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = widget.m;
@@ -6231,8 +6289,7 @@ class _BubbleState extends State<Bubble> {
                   else
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: screenW * 0.72),
-                      child: Text('${m['body'] ?? ''}',
-                          style: const TextStyle(fontSize: 16)),
+                      child: _linkifiedMessage('${m['body'] ?? ''}'),
                     ),
                   if (isAudio && !expired) ...[
                     SizedBox(
