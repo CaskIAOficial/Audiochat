@@ -67,6 +67,40 @@ jobs:
 
       - run: flutter pub get
 
+      # El plugin fija Java 11 mientras Kotlin compila a JVM 17.
+      # Corregir el compileOptions del propio plugin después de resolver dependencias.
+      - name: Alinear Java 17 en receive_sharing_intent
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import glob
+          import re
+          import sys
+
+          paths = glob.glob(str(Path.home() / ".pub-cache/hosted/pub.dev/receive_sharing_intent-*/android/build.gradle"))
+          if not paths:
+              print("ERROR: no se encontró el build.gradle de receive_sharing_intent", file=sys.stderr)
+              sys.exit(1)
+
+          for name in paths:
+              path = Path(name)
+              content = path.read_text(encoding="utf-8")
+              lines = content.splitlines(keepends=True)
+              changed = 0
+              for index, line in enumerate(lines):
+                  if re.search(r"\\b(sourceCompatibility|targetCompatibility)\\b", line):
+                      updated, count = re.subn(r"JavaVersion\\.VERSION_11\\b", "JavaVersion.VERSION_17", line)
+                      if count:
+                          lines[index] = updated
+                          changed += count
+              if changed < 2:
+                  print(f"ERROR: se esperaban sourceCompatibility y targetCompatibility Java 11 en {path}; cambios={changed}", file=sys.stderr)
+                  print("".join(lines), file=sys.stderr)
+                  sys.exit(1)
+              path.write_text("".join(lines), encoding="utf-8")
+              print(f"Java 17 aplicado en {path} ({changed} ajustes)")
+          PY
+
       # La siguiente versión siempre es la última Release publicada + 1.
       # Los APK de PR y los de main comparten la misma numeración secuencial.
       - name: Compilar APK
