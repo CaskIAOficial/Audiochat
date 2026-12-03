@@ -23,6 +23,8 @@ dependencies:
   firebase_core: ^4.0.0
   firebase_messaging: ^16.0.0
   video_player: ^2.9.2
+  video_trimmer: ^6.0.0
+  saver_gallery: ^4.1.2
   image_picker: ^1.1.2
   open_filex: ^4.6.0
   whisper_ggml: ^2.10.0
