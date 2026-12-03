@@ -67,14 +67,14 @@ jobs:
 
       - run: flutter pub get
 
-      # El plugin fija Java 11 mientras Kotlin compila a JVM 17.
-      # Corregir el compileOptions del propio plugin después de resolver dependencias.
+      # receive_sharing_intent 1.8.1 compila Kotlin a JVM 17 pero no declara
+      # compileOptions Java; Gradle aplica Java 11 por defecto y rechaza la tarea.
+      # Insertar compileOptions con operaciones de texto, sin regex ni escapes YAML.
       - name: Configurar Java 17 en receive_sharing_intent
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import glob
-          import re
           import sys
 
           paths = glob.glob(str(Path.home() / ".pub-cache/hosted/pub.dev/receive_sharing_intent-*/android/build.gradle"))
@@ -84,31 +84,46 @@ jobs:
 
           path = Path(paths[0])
           content = path.read_text(encoding="utf-8")
-          android_block = re.search(r"(?m)^android\\s*\\{\\s*$", content)
-          if not android_block:
+          marker = "android {"
+          android_start = content.find(marker)
+          if android_start < 0:
               print(f"ERROR: no se encontró el bloque android {{ en {path}}}", file=sys.stderr)
               sys.exit(1)
 
-          compile_options = re.search(r"(?s)compileOptions\\s*\\{.*?\\}", content)
-          java17 = """    compileOptions {
+          android_open = android_start + len(marker)
+          depth = 1
+          pos = android_open
+          while pos < len(content) and depth:
+              if content[pos] == "{":
+                  depth += 1
+              elif content[pos] == "}":
+                  depth -= 1
+              pos += 1
+          if depth != 0:
+              print("ERROR: bloque android incompleto; no se modifica", file=sys.stderr)
+              sys.exit(1)
+
+          android_body = content[android_open:pos - 1]
+          compile_marker = "compileOptions {"
+          if compile_marker in android_body:
+              print("ERROR: compileOptions ya existe; se requiere revisión explícita", file=sys.stderr)
+              sys.exit(1)
+
+          java17 = """
+              compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
-              }"""
-
-          if compile_options:
-              block = compile_options.group(0)
-              block = re.sub(r"JavaVersion\\.VERSION_\\d+", "JavaVersion.VERSION_17", block)
-              if "sourceCompatibility" not in block or "targetCompatibility" not in block:
-                  print("ERROR: compileOptions existente incompleto; no se modifica", file=sys.stderr)
-                  sys.exit(1)
-              content = content[:compile_options.start()] + block + content[compile_options.end():]
-          else:
-              insert_at = android_block.end()
-              content = content[:insert_at] + "\\n" + java17 + content[insert_at:]
-
+              }
+          """
+          content = content[:android_open] + java17 + content[android_open:]
           path.write_text(content, encoding="utf-8")
+
           check = path.read_text(encoding="utf-8")
-          if not re.search(r"sourceCompatibility\\s+JavaVersion\\.VERSION_17", check) or not re.search(r"targetCompatibility\\s+JavaVersion\\.VERSION_17", check):
+          required = (
+              "sourceCompatibility JavaVersion.VERSION_17",
+              "targetCompatibility JavaVersion.VERSION_17",
+          )
+          if not all(item in check for item in required):
               print("ERROR: no se pudo verificar Java 17 en ambas opciones", file=sys.stderr)
               sys.exit(1)
           print(f"OK: compileOptions Java 17 verificado en {path}")
