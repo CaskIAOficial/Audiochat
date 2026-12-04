@@ -4448,12 +4448,18 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() => _startOverride = 0);
     }
 
-    // La lista es virtual: avanzamos por páginas hasta que Flutter construya la fila.
-    for (var attempt = 0; attempt < 60; attempt++) {
+    // La lista es virtual: recorremos desde el extremo más reciente hasta
+    // que Flutter construya la fila buscada, incluso si es un archivo multimedia.
+    for (var attempt = 0; attempt < 150; attempt++) {
       await WidgetsBinding.instance.endOfFrame;
       if (_keys[id]?.currentContext != null) break;
       if (!_scroll.hasClients) continue;
       final position = _scroll.position;
+      if (attempt == 0) {
+        _scroll.jumpTo(0);
+        await Future.delayed(const Duration(milliseconds: 35));
+        continue;
+      }
       if (position.pixels >= position.maxScrollExtent) break;
       final next = (position.pixels + position.viewportDimension * 0.75)
           .clamp(0.0, position.maxScrollExtent);
