@@ -4445,7 +4445,14 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mediaMsgs.any((m) => m['id'] == id) && media != null) {
         mediaMsgs.add(media);
       }
-      setState(() => _startOverride = 0);
+      final mediaTime = media == null
+          ? 0
+          : DateTime.parse(media['created_at'] as String).millisecondsSinceEpoch;
+      final firstNewerText = msgs.indexWhere((m) => createdMs(m) >= mediaTime);
+      final startNearMedia = firstNewerText < 0
+          ? max(0, msgs.length - 300)
+          : max(0, firstNewerText - 2);
+      setState(() => _startOverride = startNearMedia);
     }
 
     // La lista es virtual: recorremos desde el extremo más reciente hasta
