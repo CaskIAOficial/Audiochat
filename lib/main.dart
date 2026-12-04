@@ -4357,7 +4357,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (own != null && own['emoji'] == emoji) {
         await sb.from('message_reactions').delete()
             .eq('target_type', type).eq('target_id', id).eq('device_id', userId);
-        current.removeWhere((r) => r['user_id']?.toString() == userId);
+        current.removeWhere((r) => r['device_id']?.toString() == userId);
       } else {
         await sb.from('message_reactions').upsert({
           'target_type': type,
@@ -4366,11 +4366,11 @@ class _ChatScreenState extends State<ChatScreen> {
           'topic_id': topicId,
           'device_id': userId,
           'emoji': emoji,
-        }, onConflict: 'target_type,target_id,user_id');
-        current.removeWhere((r) => r['user_id']?.toString() == userId);
+        }, onConflict: 'target_type,target_id,device_id');
+        current.removeWhere((r) => r['device_id']?.toString() == userId);
         current.add({
           'target_type': type, 'target_id': id, 'room': room,
-          'topic_id': topicId, 'user_id': userId, 'emoji': emoji,
+          'topic_id': topicId, 'device_id': userId, 'emoji': emoji,
         });
       }
       if (mounted) setState(() => _reactionGroups[key] = current);
@@ -5886,7 +5886,7 @@ String quoteText(Map<String, dynamic> m) {
                               m: m,
                               highlight: _hlId == id,
                               reactions: _reactionsFor(m),
-                              currentUserId: sb.auth.currentUser?.id,
+                              currentUserId: deviceId,
                               onAddReaction: () => _pickReaction(m),
                               onReact: (emoji) => _toggleReaction(m, emoji),
                               quote: rid == null
@@ -6005,7 +6005,7 @@ class MessageReactionBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: entry.value.any((r) =>
-                          r['user_id']?.toString() == currentUserId)
+                          r['device_id']?.toString() == currentUserId)
                           ? kAccent : Colors.white24,
                     ),
                   ),
