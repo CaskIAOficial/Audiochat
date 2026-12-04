@@ -4491,33 +4491,6 @@ String quoteText(Map<String, dynamic> m) {
         : '${m['body'] ?? ''}';
   }
 
-  /// Salta al mensaje original de una respuesta y lo resalta.
-  Future<void> _goToMessage(String id) async {
-    final idx = msgs.indexWhere((m) => m['id'] == id);
-    if (idx < 0) {
-      toast('Ese mensaje ya no existe');
-      return;
-    }
-    if (!_keys.containsKey(id) || _keys[id]!.currentContext == null) {
-      setState(() => _startOverride = max(0, idx - 2));
-      for (var i = 0; i < 4; i++) {
-        await Future.delayed(const Duration(milliseconds: 80));
-        if (!mounted || !_scroll.hasClients) return;
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
-    }
-    final ctx = _keys[id]?.currentContext;
-    if (ctx != null && ctx.mounted) {
-      await Scrollable.ensureVisible(ctx,
-          alignment: 0.4, duration: const Duration(milliseconds: 250));
-    }
-    if (!mounted) return;
-    setState(() => _hlId = id);
-    Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted && _hlId == id) setState(() => _hlId = null);
-    });
-  }
-
   void _onOutbox() {
     if (mounted) setState(() {});
   }
