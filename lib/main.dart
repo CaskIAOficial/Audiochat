@@ -1885,7 +1885,7 @@ Future<void> _initializeAudiochat() async {
           topicId.isNotEmpty && isSpecialAlert) {
         unawaited(_rememberPushNotification(prefs, topicId, data['message_id']?.toString() ?? data['alert_id']?.toString() ?? ''));
         unawaited(showSpecialAlert(
-          alertType: alertType!
+          alertType: alertType!,
           alertId: data['alert_id'] ?? '${topicId}_${alertType}',
           topicId: topicId,
           title: data['notification_title'] ??
@@ -1907,7 +1907,7 @@ Future<void> _initializeAudiochat() async {
       if (topicId.isNotEmpty && topicId != openTopicId && isSpecialAlert) {
         unawaited(_rememberPushNotification(prefs, topicId, data['message_id']?.toString() ?? data['alert_id']?.toString() ?? ''));
         unawaited(showSpecialAlert(
-          alertType: alertType!
+          alertType: alertType!,
           alertId: data['alert_id'] ?? '${topicId}_${alertType}',
           topicId: topicId,
           title: data['notification_title'] ??
