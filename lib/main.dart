@@ -4323,7 +4323,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void _listenToReactions() {
     reactionSub = sb
         .from('message_reactions')
-        .stream(primaryKey: ['target_type', 'target_id', 'user_id'])
+        .stream(primaryKey: ['target_type', 'target_id', 'device_id'])
         .eq('topic_id', topicId)
         .listen((rows) {
       if (!mounted) return;
@@ -4346,35 +4346,31 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _toggleReaction(Map<String, dynamic> message, String emoji) async {
-    final userId = sb.auth.currentUser?.id;
-    if (userId == null) {
-      toast('Inicia sesión para reaccionar a los mensajes');
-      return;
-    }
+    final userId = deviceId;
     final type = message['_media'] == true ? 'media' : 'message';
     final id = message['id'].toString();
     final key = _reactionKey(type, id);
     final current = List<Map<String, dynamic>>.from(_reactionGroups[key] ?? const []);
-    final ownRows = current.where((r) => r['user_id']?.toString() == userId).toList();
+    final ownRows = current.where((r) => r['device_id']?.toString() == userId).toList();
     final own = ownRows.isEmpty ? null : ownRows.first;
     try {
       if (own != null && own['emoji'] == emoji) {
         await sb.from('message_reactions').delete()
-            .eq('target_type', type).eq('target_id', id).eq('user_id', userId);
-        current.removeWhere((r) => r['user_id']?.toString() == userId);
+            .eq('target_type', type).eq('target_id', id).eq('device_id', userId);
+        current.removeWhere((r) => r['device_id']?.toString() == userId);
       } else {
         await sb.from('message_reactions').upsert({
           'target_type': type,
           'target_id': id,
           'room': room,
           'topic_id': topicId,
-          'user_id': userId,
+          'device_id': userId,
           'emoji': emoji,
-        }, onConflict: 'target_type,target_id,user_id');
-        current.removeWhere((r) => r['user_id']?.toString() == userId);
+        }, onConflict: 'target_type,target_id,device_id');
+        current.removeWhere((r) => r['device_id']?.toString() == userId);
         current.add({
           'target_type': type, 'target_id': id, 'room': room,
-          'topic_id': topicId, 'user_id': userId, 'emoji': emoji,
+          'topic_id': topicId, 'device_id': userId, 'emoji': emoji,
         });
       }
       if (mounted) setState(() => _reactionGroups[key] = current);
@@ -5876,9 +5872,11 @@ String quoteText(Map<String, dynamic> m) {
                                 message: m,
                                 highlight: _hlId == id,
                                 reactions: _reactionsFor(m),
-                                currentUserId: sb.auth.currentUser?.id,
+                                currentUserId: deviceId,
                                 onAddReaction: () => _pickReaction(m),
                                 onReact: (emoji) => _toggleReaction(m, emoji),
+                                showQuickReactions: selected.length == 1 && selected.contains(id),
+                                onQuickReact: (emoji) => _toggleReaction(m, emoji),
                                 selecting: selected.isNotEmpty,
                                 selected: selected.contains(id),
                                 onToggle: () => _toggleSelect(id),
@@ -5890,9 +5888,11 @@ String quoteText(Map<String, dynamic> m) {
                               m: m,
                               highlight: _hlId == id,
                               reactions: _reactionsFor(m),
-                              currentUserId: sb.auth.currentUser?.id,
+                              currentUserId: deviceId,
                               onAddReaction: () => _pickReaction(m),
                               onReact: (emoji) => _toggleReaction(m, emoji),
+                              showQuickReactions: !isPend && selected.length == 1 && selected.contains(id),
+                              onQuickReact: (emoji) => _toggleReaction(m, emoji),
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
@@ -5967,6 +5967,34 @@ String quoteText(Map<String, dynamic> m) {
   }
 }
 
+class QuickReactionBar extends StatelessWidget {
+  const QuickReactionBar({super.key, required this.onReact, required this.onMore});
+  final ValueChanged<String> onReact;
+  final VoidCallback onMore;
+  static const quick = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.center,
+    child: Container(
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(color: const Color(0xFF302044),
+        borderRadius: BorderRadius.circular(28), border: Border.all(color: Colors.white24),
+        boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 9, offset: Offset(0, 3))]),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (final emoji in quick)
+          InkWell(borderRadius: BorderRadius.circular(20), onTap: () => onReact(emoji),
+            child: Padding(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              child: Text(emoji, style: const TextStyle(fontSize: 23)))),
+        const SizedBox(width: 3),
+        InkWell(borderRadius: BorderRadius.circular(20), onTap: onMore,
+          child: const Padding(padding: EdgeInsets.all(4),
+            child: Icon(Icons.add_circle_outline, color: Colors.white, size: 23))),
+      ]),
+    ),
+  );
+}
+
 // ───────────────────────── Mensaje multimedia ─────────────────────────
 
 class MessageReactionBar extends StatelessWidget {
@@ -5976,12 +6004,14 @@ class MessageReactionBar extends StatelessWidget {
     required this.currentUserId,
     required this.onAdd,
     required this.onTap,
+    this.showAdd = false,
   });
 
   final List<Map<String, dynamic>> reactions;
   final String? currentUserId;
   final VoidCallback onAdd;
   final ValueChanged<String> onTap;
+  final bool showAdd;
 
   @override
   Widget build(BuildContext context) {
@@ -6009,7 +6039,7 @@ class MessageReactionBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: entry.value.any((r) =>
-                          r['user_id']?.toString() == currentUserId)
+                          r['device_id']?.toString() == currentUserId)
                           ? kAccent : Colors.white24,
                     ),
                   ),
@@ -6018,7 +6048,7 @@ class MessageReactionBar extends StatelessWidget {
                 ),
               ),
             ),
-          InkWell(
+          if (showAdd) InkWell(
             borderRadius: BorderRadius.circular(16),
             onTap: onAdd,
             child: Container(
@@ -6045,6 +6075,8 @@ class MediaBubble extends StatefulWidget {
   final String? currentUserId;
   final VoidCallback onAddReaction;
   final ValueChanged<String> onReact;
+  final bool showQuickReactions;
+  final ValueChanged<String> onQuickReact;
   final bool selecting;
   final bool selected;
   final VoidCallback onToggle;
@@ -6057,6 +6089,8 @@ class MediaBubble extends StatefulWidget {
     required this.currentUserId,
     required this.onAddReaction,
     required this.onReact,
+    required this.showQuickReactions,
+    required this.onQuickReact,
     required this.selecting,
     required this.selected,
     required this.onToggle,
@@ -6212,6 +6246,8 @@ class _MediaBubbleState extends State<MediaBubble> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (widget.showQuickReactions)
+                QuickReactionBar(onReact: widget.onQuickReact, onMore: widget.onAddReaction),
               if (!mine) Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 5),
                 child: Text('${m['sender_name'] ?? m['sender'] ?? 'Amigo'}',
@@ -6276,12 +6312,13 @@ class _MediaBubbleState extends State<MediaBubble> {
                     style: const TextStyle(fontSize: 11, color: Colors.white60)),
                 ]),
               ),
-              if (!widget.selecting)
+              if (widget.reactions.isNotEmpty)
                 MessageReactionBar(
                   reactions: widget.reactions,
                   currentUserId: widget.currentUserId,
                   onAdd: widget.onAddReaction,
                   onTap: widget.onReact,
+                  showAdd: false,
                 ),
             ],
           ),
@@ -6307,6 +6344,8 @@ class Bubble extends StatefulWidget {
   final String? currentUserId;
   final VoidCallback onAddReaction;
   final ValueChanged<String> onReact;
+  final bool showQuickReactions;
+  final ValueChanged<String> onQuickReact;
   final (String, String)? quote; // (autor, resumen) del mensaje citado
   final VoidCallback? onQuoteTap;
   final VoidCallback? onReply; // deslizar para responder
@@ -6324,6 +6363,8 @@ class Bubble extends StatefulWidget {
     this.currentUserId,
     required this.onAddReaction,
     required this.onReact,
+    this.showQuickReactions = false,
+    required this.onQuickReact,
     this.quote,
     this.onQuoteTap,
     this.onReply,
@@ -6686,7 +6727,7 @@ class _BubbleState extends State<Bubble> {
             : Colors.transparent,
         transform: Matrix4.translationValues(_dx, 0, 0),
         child: AbsorbPointer(
-          absorbing: widget.selecting,
+          absorbing: widget.selecting && !widget.showQuickReactions,
           child: Align(
             alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
             child: Blink(
@@ -6935,6 +6976,8 @@ class _BubbleState extends State<Bubble> {
                         ),
                       ),
                   ],
+                  if (widget.showQuickReactions)
+                    QuickReactionBar(onReact: widget.onQuickReact, onMore: widget.onAddReaction),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -6959,12 +7002,13 @@ class _BubbleState extends State<Bubble> {
                       ],
                     ],
                   ),
-                  if (!widget.pending)
+                  if (!widget.pending && widget.reactions.isNotEmpty)
                     MessageReactionBar(
                       reactions: widget.reactions,
                       currentUserId: widget.currentUserId,
                       onAdd: widget.onAddReaction,
                       onTap: widget.onReact,
+                      showAdd: false,
                     ),
                 ],
               ),
