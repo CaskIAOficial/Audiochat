@@ -4323,7 +4323,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void _listenToReactions() {
     reactionSub = sb
         .from('message_reactions')
-        .stream(primaryKey: ['target_type', 'target_id', 'user_id'])
+        .stream(primaryKey: ['target_type', 'target_id', 'device_id'])
         .eq('topic_id', topicId)
         .listen((rows) {
       if (!mounted) return;
@@ -4346,21 +4346,17 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _toggleReaction(Map<String, dynamic> message, String emoji) async {
-    final userId = sb.auth.currentUser?.id;
-    if (userId == null) {
-      toast('Inicia sesión para reaccionar a los mensajes');
-      return;
-    }
+    final userId = deviceId;
     final type = message['_media'] == true ? 'media' : 'message';
     final id = message['id'].toString();
     final key = _reactionKey(type, id);
     final current = List<Map<String, dynamic>>.from(_reactionGroups[key] ?? const []);
-    final ownRows = current.where((r) => r['user_id']?.toString() == userId).toList();
+    final ownRows = current.where((r) => r['device_id']?.toString() == userId).toList();
     final own = ownRows.isEmpty ? null : ownRows.first;
     try {
       if (own != null && own['emoji'] == emoji) {
         await sb.from('message_reactions').delete()
-            .eq('target_type', type).eq('target_id', id).eq('user_id', userId);
+            .eq('target_type', type).eq('target_id', id).eq('device_id', userId);
         current.removeWhere((r) => r['user_id']?.toString() == userId);
       } else {
         await sb.from('message_reactions').upsert({
@@ -4368,7 +4364,7 @@ class _ChatScreenState extends State<ChatScreen> {
           'target_id': id,
           'room': room,
           'topic_id': topicId,
-          'user_id': userId,
+          'device_id': userId,
           'emoji': emoji,
         }, onConflict: 'target_type,target_id,user_id');
         current.removeWhere((r) => r['user_id']?.toString() == userId);
@@ -5876,7 +5872,7 @@ String quoteText(Map<String, dynamic> m) {
                                 message: m,
                                 highlight: _hlId == id,
                                 reactions: _reactionsFor(m),
-                                currentUserId: sb.auth.currentUser?.id,
+                                currentUserId: deviceId,
                                 onAddReaction: () => _pickReaction(m),
                                 onReact: (emoji) => _toggleReaction(m, emoji),
                                 selecting: selected.isNotEmpty,
