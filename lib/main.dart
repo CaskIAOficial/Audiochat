@@ -1128,6 +1128,10 @@ Future<void> _rememberPushNotification(SharedPreferences storage, String topicId
 Future<void> _cancelPushNotificationsForMessages(Iterable<String> messageIds) async {
   final targets = messageIds.toSet();
   if (targets.isEmpty) return;
+  // También cancela IDs de versiones anteriores que aún no guardaban el registro local.
+  for (final id in targets) {
+    await notifier.cancel(_stableNotificationId(id));
+  }
   for (final key in prefs.getKeys().where((k) => k.startsWith('push_notification_ids_')).toList()) {
     final ids = prefs.getStringList(key) ?? <String>[];
     final removed = ids.where(targets.contains).toList();
@@ -4566,6 +4570,9 @@ String quoteText(Map<String, dynamic> m) {
         .listen((d) {
       if (!mounted) return;
       final s = sorted(d);
+      // Al entrar/actualizar el tema, retirar avisos urgentes ya existentes,
+      // incluso los generados por versiones anteriores de la app.
+      unawaited(_cancelPushNotificationsForMessages(s.map((m) => m['id'] as String)));
       // Los textos se dan por vistos al abrir el chat; los audios, al escucharlos
       markHeard(s.where((m) => m['kind'] == 'text').map((m) => m['id'] as String));
       // Avisa al otro de que has visto sus mensajes (y leído sus textos)
