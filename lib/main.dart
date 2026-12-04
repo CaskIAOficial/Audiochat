@@ -4306,10 +4306,7 @@ class _ChatScreenState extends State<ChatScreen> {
         final item = await mediaService.getItem(
           room: room, deviceId: deviceId, mediaId: id,
         );
-        if (item != null) {
-          _mediaReplyCache[id] = item;
-          if (!mediaMsgs.any((m) => m['id'] == id)) mediaMsgs.add(item);
-        }
+        if (item != null) _mediaReplyCache[id] = item;
       } catch (_) {}
     }
     if (mounted && mediaIds.isNotEmpty) setState(() {});
@@ -4427,27 +4424,24 @@ class _ChatScreenState extends State<ChatScreen> {
     for (final item in mediaMsgs) {
       if (item['id'] == id) { media = item; break; }
     }
-    media ??= _mediaReplyCache[id];
     if (textIndex < 0 && media == null) {
+      // getItem aporta el autor y el tipo para la cita, pero la fila visible
+      // necesita también created_at y signed_url del listado multimedia.
       await _refreshMedia();
       for (final item in mediaMsgs) {
         if (item['id'] == id) { media = item; break; }
       }
-      media ??= _mediaReplyCache[id];
     }
     if (textIndex < 0 && media == null) {
-      toast('Ese mensaje ya no existe o su archivo ha caducado');
+      toast(_mediaReplyCache.containsKey(id)
+          ? 'No se ha podido cargar el archivo original para mostrarlo'
+          : 'Ese mensaje ya no existe o su archivo ha caducado');
       return;
     }
     if (textIndex >= 0) {
       setState(() => _startOverride = max(0, textIndex - 2));
     } else {
-      if (!mediaMsgs.any((m) => m['id'] == id) && media != null) {
-        mediaMsgs.add(media);
-      }
-      final mediaTime = media == null
-          ? 0
-          : DateTime.parse(media['created_at'] as String).millisecondsSinceEpoch;
+      final mediaTime = DateTime.parse(media!['created_at'] as String).millisecondsSinceEpoch;
       final firstNewerText = msgs.indexWhere((m) => createdMs(m) >= mediaTime);
       final startNearMedia = firstNewerText < 0
           ? max(0, msgs.length - 300)
