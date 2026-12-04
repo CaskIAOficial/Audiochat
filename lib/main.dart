@@ -4427,7 +4427,13 @@ class _ChatScreenState extends State<ChatScreen> {
     if (textIndex < 0 && media == null) {
       // getItem aporta el autor y el tipo para la cita, pero la fila visible
       // necesita también created_at y signed_url del listado multimedia.
-      await _refreshMedia();
+      if (_mediaLoading) {
+        for (var wait = 0; wait < 40 && _mediaLoading; wait++) {
+          await Future.delayed(const Duration(milliseconds: 50));
+        }
+      } else {
+        await _refreshMedia();
+      }
       for (final item in mediaMsgs) {
         if (item['id'] == id) { media = item; break; }
       }
