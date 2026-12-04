@@ -6181,7 +6181,7 @@ class _MediaBubbleState extends State<MediaBubble> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: widget.onToggle,
-      onDoubleTap: () => widget.onReact('👍'),
+      onDoubleTap: widget.selecting ? null : () => widget.onReact('👍'),
       onTap: widget.selecting ? widget.onToggle : _open,
       onHorizontalDragUpdate: widget.selecting
           ? null
@@ -6276,12 +6276,13 @@ class _MediaBubbleState extends State<MediaBubble> {
                     style: const TextStyle(fontSize: 11, color: Colors.white60)),
                 ]),
               ),
-              MessageReactionBar(
-                reactions: widget.reactions,
-                currentUserId: widget.currentUserId,
-                onAdd: widget.onAddReaction,
-                onTap: widget.onReact,
-              ),
+              if (!widget.selecting)
+                MessageReactionBar(
+                  reactions: widget.reactions,
+                  currentUserId: widget.currentUserId,
+                  onAdd: widget.onAddReaction,
+                  onTap: widget.onReact,
+                ),
             ],
           ),
         ),
@@ -6664,7 +6665,9 @@ class _BubbleState extends State<Bubble> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: widget.onToggle,
-      onDoubleTap: widget.pending ? null : () => widget.onReact('👍'),
+      onDoubleTap: widget.pending || widget.selecting
+          ? null
+          : () => widget.onReact('👍'),
       onTap: widget.selecting ? widget.onToggle : widget.onTap,
       onHorizontalDragUpdate: widget.onReply == null || widget.selecting
           ? null
