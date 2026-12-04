@@ -4271,6 +4271,8 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   int? _startOverride; // desde qué mensaje se muestra la lista (null = los últimos 300)
   StreamSubscription? sub;
+  StreamSubscription? reactionSub;
+  final Map<String, List<Map<String, dynamic>>> _reactionGroups = {};
   Timer? timer;
   bool recording = false;
   bool recordingPaused = false;
@@ -4310,6 +4312,181 @@ class _ChatScreenState extends State<ChatScreen> {
     if (mounted && mediaIds.isNotEmpty) setState(() {});
   }
 
+  String _reactionKey(String targetType, String id) => '${targetType}:${id}';
+
+  List<Map<String, dynamic>> _reactionsFor(Map<String, dynamic> message) {
+    final type = message['_media'] == true ? 'media' : 'message';
+    return _reactionGroups[_reactionKey(type, message['id'].toString())] ??
+        const <Map<String, dynamic>>[];
+  }
+
+  void _listenToReactions() {
+    reactionSub = sb
+        .from('message_reactions')
+        .stream(primaryKey: ['target_type', 'target_id', 'user_id'])
+        .eq('topic_id', topicId)
+        .listen((rows) {
+      if (!mounted) return;
+      final grouped = <String, List<Map<String, dynamic>>>{};
+      for (final raw in rows) {
+        final row = Map<String, dynamic>.from(raw);
+        final key = _reactionKey(
+          row['target_type'].toString(), row['target_id'].toString(),
+        );
+        grouped.putIfAbsent(key, () => <Map<String, dynamic>>[]).add(row);
+      }
+      setState(() {
+        _reactionGroups
+          ..clear()
+          ..addAll(grouped);
+      });
+    }, onError: (Object error) {
+      debugPrint('Audiochat: no se pudieron sincronizar las reacciones: $error');
+    });
+  }
+
+  Future<void> _toggleReaction(Map<String, dynamic> message, String emoji) async {
+    final userId = sb.auth.currentUser?.id;
+    if (userId == null) {
+      toast('Inicia sesión para reaccionar a los mensajes');
+      return;
+    }
+    final type = message['_media'] == true ? 'media' : 'message';
+    final id = message['id'].toString();
+    final key = _reactionKey(type, id);
+    final current = List<Map<String, dynamic>>.from(_reactionGroups[key] ?? const []);
+    final ownRows = current.where((r) => r['user_id']?.toString() == userId).toList();
+    final own = ownRows.isEmpty ? null : ownRows.first;
+    try {
+      if (own != null && own['emoji'] == emoji) {
+        await sb.from('message_reactions').delete()
+            .eq('target_type', type).eq('target_id', id).eq('user_id', userId);
+        current.removeWhere((r) => r['user_id']?.toString() == userId);
+      } else {
+        await sb.from('message_reactions').upsert({
+          'target_type': type,
+          'target_id': id,
+          'room': room,
+          'topic_id': topicId,
+          'user_id': userId,
+          'emoji': emoji,
+        }, onConflict: 'target_type,target_id,user_id');
+        current.removeWhere((r) => r['user_id']?.toString() == userId);
+        current.add({
+          'target_type': type, 'target_id': id, 'room': room,
+          'topic_id': topicId, 'user_id': userId, 'emoji': emoji,
+        });
+      }
+      if (mounted) setState(() => _reactionGroups[key] = current);
+    } catch (e) {
+      if (mounted) snack(context, 'No se pudo guardar la reacción: $e');
+    }
+  }
+
+  Future<void> _pickReaction(Map<String, dynamic> message) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: kBarDark,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          height: 330,
+          child: Column(children: [
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('Reaccionar', style: TextStyle(
+                color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16,
+              )),
+            ),
+            Expanded(child: GridView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 8, mainAxisSpacing: 4, crossAxisSpacing: 4,
+              ),
+              itemCount: _chatEmojis.length,
+              itemBuilder: (_, index) => InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => Navigator.pop(sheetContext, _chatEmojis[index]),
+                child: Center(child: Text(_chatEmojis[index],
+                  style: const TextStyle(fontSize: 26))),
+              ),
+            )),
+          ]),
+        ),
+      ),
+    );
+    if (picked != null) await _toggleReaction(message, picked);
+  }
+
+  Future<void> _goToMessage(String id) async {
+    final textIndex = msgs.indexWhere((m) => m['id'] == id);
+    Map<String, dynamic>? media;
+    for (final item in mediaMsgs) {
+      if (item['id'] == id) { media = item; break; }
+    }
+    if (textIndex < 0 && media == null) {
+      // getItem aporta el autor y el tipo para la cita, pero la fila visible
+      // necesita también created_at y signed_url del listado multimedia.
+      if (_mediaLoading) {
+        for (var wait = 0; wait < 40 && _mediaLoading; wait++) {
+          await Future.delayed(const Duration(milliseconds: 50));
+        }
+      } else {
+        await _refreshMedia();
+      }
+      for (final item in mediaMsgs) {
+        if (item['id'] == id) { media = item; break; }
+      }
+    }
+    if (textIndex < 0 && media == null) {
+      toast(_mediaReplyCache.containsKey(id)
+          ? 'No se ha podido cargar el archivo original para mostrarlo'
+          : 'Ese mensaje ya no existe o su archivo ha caducado');
+      return;
+    }
+    if (textIndex >= 0) {
+      setState(() => _startOverride = max(0, textIndex - 2));
+    } else {
+      final mediaTime = DateTime.parse(media!['created_at'] as String).millisecondsSinceEpoch;
+      final firstNewerText = msgs.indexWhere((m) => createdMs(m) >= mediaTime);
+      final startNearMedia = firstNewerText < 0
+          ? max(0, msgs.length - 300)
+          : max(0, firstNewerText - 2);
+      setState(() => _startOverride = startNearMedia);
+    }
+
+    // La lista es virtual: recorremos desde el extremo más reciente hasta
+    // que Flutter construya la fila buscada, incluso si es un archivo multimedia.
+    for (var attempt = 0; attempt < 150; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (_keys[id]?.currentContext != null) break;
+      if (!_scroll.hasClients) continue;
+      final position = _scroll.position;
+      if (attempt == 0) {
+        _scroll.jumpTo(0);
+        await Future.delayed(const Duration(milliseconds: 35));
+        continue;
+      }
+      if (position.pixels >= position.maxScrollExtent) break;
+      final next = (position.pixels + position.viewportDimension * 0.75)
+          .clamp(0.0, position.maxScrollExtent);
+      _scroll.jumpTo(next);
+      await Future.delayed(const Duration(milliseconds: 35));
+    }
+    final ctx = _keys[id]?.currentContext;
+    if (ctx == null || !ctx.mounted) {
+      toast('No se ha podido localizar ese mensaje en la conversación');
+      return;
+    }
+    await Scrollable.ensureVisible(ctx,
+        alignment: 0.4, duration: const Duration(milliseconds: 250));
+    if (!mounted) return;
+    setState(() => _hlId = id);
+    Future.delayed(const Duration(milliseconds: 1500), () {
+      if (mounted && _hlId == id) setState(() => _hlId = null);
+    });
+  }
+
 String quoteText(Map<String, dynamic> m) {
     if (m['_media'] == true) {
       if (m['kind'] == 'photo') return '📷 Foto';
@@ -4319,33 +4496,6 @@ String quoteText(Map<String, dynamic> m) {
     return m['kind'] == 'audio'
         ? '🎙 Audio · ${fmt(((m['duration_ms'] as num?) ?? 0) ~/ 1000)}'
         : '${m['body'] ?? ''}';
-  }
-
-  /// Salta al mensaje original de una respuesta y lo resalta.
-  Future<void> _goToMessage(String id) async {
-    final idx = msgs.indexWhere((m) => m['id'] == id);
-    if (idx < 0) {
-      toast('Ese mensaje ya no existe');
-      return;
-    }
-    if (!_keys.containsKey(id) || _keys[id]!.currentContext == null) {
-      setState(() => _startOverride = max(0, idx - 2));
-      for (var i = 0; i < 4; i++) {
-        await Future.delayed(const Duration(milliseconds: 80));
-        if (!mounted || !_scroll.hasClients) return;
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
-    }
-    final ctx = _keys[id]?.currentContext;
-    if (ctx != null && ctx.mounted) {
-      await Scrollable.ensureVisible(ctx,
-          alignment: 0.4, duration: const Duration(milliseconds: 250));
-    }
-    if (!mounted) return;
-    setState(() => _hlId = id);
-    Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted && _hlId == id) setState(() => _hlId = null);
-    });
   }
 
   void _onOutbox() {
@@ -4361,6 +4511,7 @@ String quoteText(Map<String, dynamic> m) {
     outboxTick.addListener(_onOutbox);
     unawaited(_refreshMedia());
     _mediaTimer = Timer.periodic(const Duration(seconds: 20), (_) => _refreshMedia());
+    _listenToReactions();
     sub = sb
         .from('messages')
         .stream(primaryKey: ['id'])
@@ -4392,6 +4543,7 @@ String quoteText(Map<String, dynamic> m) {
     _mediaTimer?.cancel();
     outboxTick.removeListener(_onOutbox);
     sub?.cancel();
+    reactionSub?.cancel();
     timer?.cancel();
     _scroll.dispose();
     previewPlayer?.dispose();
@@ -5720,8 +5872,13 @@ String quoteText(Map<String, dynamic> m) {
                                     orElse: () => null);
                             if (m['_media'] == true) {
                               return MediaBubble(
-                                key: ValueKey('media_$id'),
+                                key: _keys.putIfAbsent(id, () => GlobalKey()),
                                 message: m,
+                                highlight: _hlId == id,
+                                reactions: _reactionsFor(m),
+                                currentUserId: sb.auth.currentUser?.id,
+                                onAddReaction: () => _pickReaction(m),
+                                onReact: (emoji) => _toggleReaction(m, emoji),
                                 selecting: selected.isNotEmpty,
                                 selected: selected.contains(id),
                                 onToggle: () => _toggleSelect(id),
@@ -5732,6 +5889,10 @@ String quoteText(Map<String, dynamic> m) {
                               key: _keys.putIfAbsent(id, () => GlobalKey()),
                               m: m,
                               highlight: _hlId == id,
+                              reactions: _reactionsFor(m),
+                              currentUserId: sb.auth.currentUser?.id,
+                              onAddReaction: () => _pickReaction(m),
+                              onReact: (emoji) => _toggleReaction(m, emoji),
                               quote: rid == null
                                   ? null
                                   : mediaReply != null
@@ -5743,7 +5904,7 @@ String quoteText(Map<String, dynamic> m) {
                                               ? 'Tú'
                                               : '${orig['sender_name']}',
                                               quoteText(orig))),
-                              onQuoteTap: rid == null || orig == null
+                              onQuoteTap: rid == null || (orig == null && mediaReply == null)
                                   ? null
                                   : () => _goToMessage(rid),
                               onReply: isPend ? null : () => setState(() => replyTo = m),
@@ -5808,8 +5969,82 @@ String quoteText(Map<String, dynamic> m) {
 
 // ───────────────────────── Mensaje multimedia ─────────────────────────
 
+class MessageReactionBar extends StatelessWidget {
+  const MessageReactionBar({
+    super.key,
+    required this.reactions,
+    required this.currentUserId,
+    required this.onAdd,
+    required this.onTap,
+  });
+
+  final List<Map<String, dynamic>> reactions;
+  final String? currentUserId;
+  final VoidCallback onAdd;
+  final ValueChanged<String> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final grouped = <String, List<Map<String, dynamic>>>{};
+    for (final reaction in reactions) {
+      final emoji = reaction['emoji']?.toString() ?? '';
+      if (emoji.isNotEmpty) grouped.putIfAbsent(emoji, () => []).add(reaction);
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Wrap(
+        spacing: 5,
+        runSpacing: 4,
+        children: [
+          for (final entry in grouped.entries)
+            Material(
+              color: Colors.black26,
+              borderRadius: BorderRadius.circular(16),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => onTap(entry.key),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: entry.value.any((r) =>
+                          r['user_id']?.toString() == currentUserId)
+                          ? kAccent : Colors.white24,
+                    ),
+                  ),
+                  child: Text('${entry.key} ${entry.value.length}',
+                    style: const TextStyle(fontSize: 13)),
+                ),
+              ),
+            ),
+          InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: onAdd,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black26,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white24),
+              ),
+              child: const Icon(Icons.add_reaction_outlined, size: 17,
+                color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class MediaBubble extends StatefulWidget {
   final Map<String, dynamic> message;
+  final bool highlight;
+  final List<Map<String, dynamic>> reactions;
+  final String? currentUserId;
+  final VoidCallback onAddReaction;
+  final ValueChanged<String> onReact;
   final bool selecting;
   final bool selected;
   final VoidCallback onToggle;
@@ -5817,6 +6052,11 @@ class MediaBubble extends StatefulWidget {
   const MediaBubble({
     super.key,
     required this.message,
+    required this.highlight,
+    required this.reactions,
+    required this.currentUserId,
+    required this.onAddReaction,
+    required this.onReact,
     required this.selecting,
     required this.selected,
     required this.onToggle,
@@ -5941,6 +6181,7 @@ class _MediaBubbleState extends State<MediaBubble> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: widget.onToggle,
+      onDoubleTap: widget.selecting ? null : () => widget.onReact('👍'),
       onTap: widget.selecting ? widget.onToggle : _open,
       onHorizontalDragUpdate: widget.selecting
           ? null
@@ -5963,7 +6204,9 @@ class _MediaBubbleState extends State<MediaBubble> {
           decoration: BoxDecoration(
             color: bubbleColor(m['topic_id'] as String, mine),
             borderRadius: BorderRadius.circular(14),
-            border: widget.selected ? Border.all(color: kAccent, width: 2) : null,
+            border: widget.selected || widget.highlight
+                ? Border.all(color: kAccent, width: widget.highlight ? 2.5 : 2)
+                : null,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -6033,6 +6276,13 @@ class _MediaBubbleState extends State<MediaBubble> {
                     style: const TextStyle(fontSize: 11, color: Colors.white60)),
                 ]),
               ),
+              if (!widget.selecting)
+                MessageReactionBar(
+                  reactions: widget.reactions,
+                  currentUserId: widget.currentUserId,
+                  onAdd: widget.onAddReaction,
+                  onTap: widget.onReact,
+                ),
             ],
           ),
         ),
@@ -6053,6 +6303,10 @@ class Bubble extends StatefulWidget {
   final bool pending; // aún no enviado (se muestra un reloj)
   final VoidCallback? onTap; // toque normal (solo se usa en los pendientes)
   final bool highlight; // resaltado al saltar desde una cita
+  final List<Map<String, dynamic>> reactions;
+  final String? currentUserId;
+  final VoidCallback onAddReaction;
+  final ValueChanged<String> onReact;
   final (String, String)? quote; // (autor, resumen) del mensaje citado
   final VoidCallback? onQuoteTap;
   final VoidCallback? onReply; // deslizar para responder
@@ -6066,6 +6320,10 @@ class Bubble extends StatefulWidget {
     this.pending = false,
     this.onTap,
     this.highlight = false,
+    this.reactions = const [],
+    this.currentUserId,
+    required this.onAddReaction,
+    required this.onReact,
     this.quote,
     this.onQuoteTap,
     this.onReply,
@@ -6407,6 +6665,9 @@ class _BubbleState extends State<Bubble> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: widget.onToggle,
+      onDoubleTap: widget.pending || widget.selecting
+          ? null
+          : () => widget.onReact('👍'),
       onTap: widget.selecting ? widget.onToggle : widget.onTap,
       onHorizontalDragUpdate: widget.onReply == null || widget.selecting
           ? null
@@ -6698,6 +6959,13 @@ class _BubbleState extends State<Bubble> {
                       ],
                     ],
                   ),
+                  if (!widget.pending)
+                    MessageReactionBar(
+                      reactions: widget.reactions,
+                      currentUserId: widget.currentUserId,
+                      onAdd: widget.onAddReaction,
+                      onTap: widget.onReact,
+                    ),
                 ],
               ),
             ),
