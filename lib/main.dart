@@ -214,6 +214,7 @@ Future<void> audiochatFirebaseMessagingBackgroundHandler(RemoteMessage message) 
         : isTopicImportant
             ? 'Tema Importante'
             : 'Mensajes MUY IMPORTANTES';
+    await _rememberPushNotification(backgroundPrefs, topicId, messageId.isEmpty ? (data['alert_id'] ?? '') : messageId);
     await backgroundNotifier.show(
       _stableNotificationId(data['alert_id'] ?? '${topicId}_$alertType'),
       title,
@@ -692,6 +693,7 @@ void markHeard(Iterable<String> ids) {
   _heard.addAll(values);
   _unheardOverrides.removeAll(values);
   if (_heard.length != before || hadOverrides) {
+    unawaited(_cancelPushNotificationsForMessages(values));
     var list = _heard.toList();
     if (list.length > 3000) list = list.sublist(list.length - 3000);
     prefs.setStringList('heard', list);
@@ -1110,6 +1112,47 @@ int _stableNotificationId(String value) {
 }
 
 String _notificationGroupKey(String topicId) => 'audiochat-topic-$topicId';
+
+String _pushNotificationIdsKey(String topicId) => 'push_notification_ids_$topicId';
+
+Future<void> _rememberPushNotification(SharedPreferences storage, String topicId, String messageId) async {
+  if (topicId.isEmpty || messageId.isEmpty) return;
+  final key = _pushNotificationIdsKey(topicId);
+  final ids = storage.getStringList(key) ?? <String>[];
+  if (!ids.contains(messageId)) ids.add(messageId);
+  if (ids.length > 1000) ids.removeRange(0, ids.length - 1000);
+  await storage.setStringList(key, ids);
+}
+
+/// Retira las alertas especiales asociadas a mensajes que ya se han leído.
+Future<void> _cancelPushNotificationsForMessages(Iterable<String> messageIds) async {
+  final targets = messageIds.toSet();
+  if (targets.isEmpty) return;
+  for (final key in prefs.getKeys().where((k) => k.startsWith('push_notification_ids_')).toList()) {
+    final ids = prefs.getStringList(key) ?? <String>[];
+    final removed = ids.where(targets.contains).toList();
+    if (removed.isEmpty) continue;
+    for (final id in removed) {
+      await notifier.cancel(_stableNotificationId(id));
+    }
+    ids.removeWhere(targets.contains);
+    if (ids.isEmpty) {
+      await prefs.remove(key);
+    } else {
+      await prefs.setStringList(key, ids);
+    }
+  }
+}
+
+/// Al entrar en un tema se limpian todas sus alertas antiguas, incluidas las urgentes.
+Future<void> _cancelPushNotificationsForTopic(String topicId) async {
+  final key = _pushNotificationIdsKey(topicId);
+  final ids = prefs.getStringList(key) ?? <String>[];
+  for (final id in ids) {
+    await notifier.cancel(_stableNotificationId(id));
+  }
+  await prefs.remove(key);
+}
 
 Future<void> showSpecialAlert({
   required String alertType,
@@ -1836,8 +1879,9 @@ Future<void> _initializeAudiochat() async {
           alertType == 'important' || alertType == 'topic_important';
       if (data['test_self'] == 'true' &&
           topicId.isNotEmpty && isSpecialAlert) {
+        unawaited(_rememberPushNotification(prefs, topicId, data['message_id']?.toString() ?? data['alert_id']?.toString() ?? ''));
         unawaited(showSpecialAlert(
-          alertType: alertType!,
+          alertType: alertType!
           alertId: data['alert_id'] ?? '${topicId}_${alertType}',
           topicId: topicId,
           title: data['notification_title'] ??
@@ -1857,8 +1901,9 @@ Future<void> _initializeAudiochat() async {
       }
       // En uso normal, silencia únicamente el tema que el usuario está leyendo.
       if (topicId.isNotEmpty && topicId != openTopicId && isSpecialAlert) {
+        unawaited(_rememberPushNotification(prefs, topicId, data['message_id']?.toString() ?? data['alert_id']?.toString() ?? ''));
         unawaited(showSpecialAlert(
-          alertType: alertType!,
+          alertType: alertType!
           alertId: data['alert_id'] ?? '${topicId}_${alertType}',
           topicId: topicId,
           title: data['notification_title'] ??
@@ -4373,7 +4418,11 @@ class _ChatScreenState extends State<ChatScreen> {
           'topic_id': topicId, 'device_id': userId, 'emoji': emoji,
         });
       }
-      if (mounted) setState(() => _reactionGroups[key] = current);
+      if (mounted) setState(() {
+        _reactionGroups[key] = current;
+        // Tras reaccionar, salir del modo selección como en WhatsApp.
+        selected.remove(id);
+      });
     } catch (e) {
       if (mounted) snack(context, 'No se pudo guardar la reacción: $e');
     }
@@ -4504,6 +4553,7 @@ String quoteText(Map<String, dynamic> m) {
     openTopicId = topicId;
     prefs.remove('notification_count_$topicId');
     unawaited(notifier.cancel(_stableNotificationId(topicId)));
+    unawaited(_cancelPushNotificationsForTopic(topicId));
     outboxTick.addListener(_onOutbox);
     unawaited(_refreshMedia());
     _mediaTimer = Timer.periodic(const Duration(seconds: 20), (_) => _refreshMedia());
