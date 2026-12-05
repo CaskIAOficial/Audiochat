@@ -106,6 +106,9 @@ jobs:
           android_body = content[android_open:pos - 1]
           compile_marker = "compileOptions {"
           if compile_marker in android_body:
+              if "sourceCompatibility JavaVersion.VERSION_17" in android_body and "targetCompatibility JavaVersion.VERSION_17" in android_body:
+                  print(f"OK: compileOptions Java 17 ya estaba aplicado en {path}")
+                  sys.exit(0)
               print("ERROR: compileOptions ya existe; se requiere revisión explícita", file=sys.stderr)
               sys.exit(1)
 
