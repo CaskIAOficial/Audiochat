@@ -29,6 +29,7 @@ dependencies:
   image_picker: ^1.1.2
   open_filex: ^4.6.0
   whisper_ggml: ^2.10.0
+  flutter_webrtc: ^1.7.0
 
 # Arregla un error de compilación: record_linux 0.7.x es incompatible
 # con record_platform_interface 1.6 (no afecta a Android).
