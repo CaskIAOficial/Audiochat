@@ -25,6 +25,7 @@ import 'package:video_player/video_player.dart';
 import 'package:video_trimmer/video_trimmer.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 import 'package:whisper_ggml/whisper_ggml.dart';
+import 'call_service.dart';
 import 'media_service.dart';
 
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
@@ -1983,6 +1984,12 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         title: 'Audios',
         scaffoldMessengerKey: messengerKey,
         debugShowCheckedModeBanner: false,
+        builder: (context, child) => CallHost(
+          room: logged ? room : '',
+          deviceId: logged ? deviceId : '',
+          name: myName,
+          child: child ?? const SizedBox.shrink(),
+        ),
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(
             seedColor: kSeed,
@@ -4979,6 +4986,21 @@ String quoteText(Map<String, dynamic> m) {
     }
   }
 
+  /// Llamada de voz: avisa por push (como el zumbador) y suena en el otro móvil.
+  Future<void> _startVoiceCall() async {
+    await CallService.instance.startCall(ringPush: () async {
+      await sb.functions.invoke('send-alert', body: {
+        'room': room,
+        'topic_id': topicId,
+        'sender_id': deviceId,
+        'sender_name': myName,
+        if (sb.auth.currentUser?.id != null)
+          'sender_user_id': sb.auth.currentUser!.id,
+        'alert_type': 'buzz',
+      });
+    });
+  }
+
   Future<void> _sendText() async {
     final text = textC.text.trim();
     if (text.isEmpty) return;
@@ -5855,6 +5877,11 @@ String quoteText(Map<String, dynamic> m) {
                     : Color(prefs.getInt('head_$topicId')!),
                 title: Text('${widget.topic['emoji']} ${widget.topic['name']}'),
                 actions: [
+                  IconButton(
+                    tooltip: 'Llamada de voz',
+                    onPressed: _startVoiceCall,
+                    icon: const Icon(Icons.call),
+                  ),
                   IconButton(
                     tooltip: 'Enviar zumbador',
                     onPressed: _buzzSending ? null : _sendBuzz,
