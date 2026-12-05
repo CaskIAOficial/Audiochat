@@ -4678,7 +4678,7 @@ String quoteText(Map<String, dynamic> m) {
     'zip': 'application/zip', '7z': 'application/x-7z-compressed',
   };
 
-  Future<void> _uploadMediaFile(String kind, File file, String filename) async {
+  Future<void> _uploadMediaFile(String kind, File file, String filename, {String caption = ''}) async {
     if (_mediaBusy) return;
     final ext = filename.split('.').last.toLowerCase();
     final mime = _mediaMimeTypes[ext];
@@ -4702,6 +4702,10 @@ String quoteText(Map<String, dynamic> m) {
         mediaId: newUuid(), sender: myName, kind: kind, mime: mime, file: file,
         fileName: filename,
       );
+      // Pie de foto/vídeo/archivo: se envía como mensaje de texto justo después
+      // (usa la cola de salida normal, así que no se pierde sin conexión).
+      final cleanCaption = caption.trim();
+      if (cleanCaption.isNotEmpty) await enqueueText(topicId, cleanCaption);
       await _refreshMedia();
       if (mounted) {
         final label = kind == 'photo' ? 'Foto' : kind == 'video' ? 'Vídeo' : 'Documento';
@@ -4725,8 +4729,8 @@ String quoteText(Map<String, dynamic> m) {
           file: file,
           filename: filename,
           kind: kind,
-          onSend: (selectedFile, selectedName) =>
-              _uploadMediaFile(kind, selectedFile, selectedName),
+          onSend: (selectedFile, selectedName, caption) =>
+              _uploadMediaFile(kind, selectedFile, selectedName, caption: caption),
         ),
       ),
     );
@@ -7091,13 +7095,14 @@ class MediaSendPreviewScreen extends StatefulWidget {
   final File file;
   final String filename;
   final String kind;
-  final Future<void> Function(File file, String filename) onSend;
+  final Future<void> Function(File file, String filename, String caption) onSend;
   @override
   State<MediaSendPreviewScreen> createState() => _MediaSendPreviewScreenState();
 }
 
 class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
   final Trimmer _trimmer = Trimmer();
+  final TextEditingController _captionController = TextEditingController();
   bool _trimmerReady = false, _sending = false, _checkingTrim = false, _savingOriginal = false;
   double _startValue = 0, _endValue = 0;
   int? _checkedBytes;
@@ -7287,7 +7292,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
       final selected = _isVideo ? _readyVideoFile! : widget.file;
       final selectedName = _isVideo && selected.path != widget.file.path
           ? selected.path.split(Platform.pathSeparator).last : widget.filename;
-      await widget.onSend(selected, selectedName);
+      await widget.onSend(selected, selectedName, _captionController.text);
     } finally {
       if (mounted) Navigator.of(context).pop();
     }
@@ -7302,6 +7307,7 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
   @override
   void dispose() {
     _trimDebounce?.cancel();
+    _captionController.dispose();
     _trimmer.dispose();
     for (final file in _temporaryExports) {
       try { if (file.existsSync()) file.deleteSync(); } catch (_) {}
@@ -7454,9 +7460,31 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
             ),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              decoration: const BoxDecoration(color: kBarDark,
-                border: Border(top: BorderSide(color: Colors.white12))),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              color: kBarDark,
+              child: TextField(
+                controller: _captionController,
+                enabled: !_sending,
+                minLines: 1,
+                maxLines: 4,
+                textCapitalization: TextCapitalization.sentences,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  hintText: 'Añade un mensaje…',
+                  hintStyle: const TextStyle(color: Colors.white54),
+                  filled: true,
+                  fillColor: Colors.white10,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none),
+                ),
+              ),
+            ),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              decoration: const BoxDecoration(color: kBarDark),
               child: Row(children: [
                 Expanded(child: OutlinedButton.icon(
                   onPressed: _sending ? null : () => Navigator.of(context).pop(),
@@ -7487,3 +7515,4 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
     );
   }
 }
+
