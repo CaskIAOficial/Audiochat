@@ -89,6 +89,30 @@ if ('android:launchMode="singleTask"' not in text[verify_start:verify_tag_end] o
     sys.exit("No se pudieron configurar los intents SEND/SEND_MULTIPLE de audio en MainActivity")
 manifest.write_text(text, encoding="utf-8")
 
+# 1b) Llamadas en segundo plano: servicio en primer plano de tipo micrófono.
+text = manifest.read_text(encoding="utf-8")
+fg_perms = ""
+for perm in (
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.BLUETOOTH_CONNECT",
+):
+    if perm not in text:
+        fg_perms += '    <uses-permission android:name="%s"/>\n' % perm
+if fg_perms:
+    text = text.replace("<application", fg_perms + "    <application", 1)
+if "CallForegroundService" not in text:
+    service = '        <service android:name=".CallForegroundService" android:exported="false" android:foregroundServiceType="microphone"/>\n'
+    if "</application>" not in text:
+        sys.exit("No se encontro </application> en AndroidManifest.xml")
+    text = text.replace("</application>", service + "    </application>", 1)
+manifest.write_text(text, encoding="utf-8")
+if "CallForegroundService" not in text or "FOREGROUND_SERVICE_MICROPHONE" not in text:
+    sys.exit("No se pudo declarar el servicio de llamada en el manifest")
+print("Servicio de llamada declarado en el manifest")
+
 # 2) Gradle (Kotlin DSL o Groovy según la versión de Flutter)
 kts = root / "build.gradle.kts"
 groovy = root / "build.gradle"
@@ -266,6 +290,29 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        // Servicio en primer plano para que la llamada no se corte al cambiar
+        // de app ni con la pantalla apagada.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/call_service")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "start" -> {
+                            val intent = Intent(this, CallForegroundService::class.java)
+                            intent.putExtra("title", call.argument<String>("title") ?: "Llamada de voz")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                            result.success(true)
+                        }
+                        "stop" -> {
+                            stopService(Intent(this, CallForegroundService::class.java))
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("CALL_SERVICE_FAILED", error.message, null)
+                }
+            }
+
         // Publica las fotos y vídeos recibidos en MediaStore para que aparezcan
         // en Google Fotos y en las aplicaciones de Galería del dispositivo.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/media_gallery")
@@ -345,3 +392,93 @@ class MainActivity : FlutterActivity() {
 }
 ''', encoding="utf-8")
 print("Ajustes nativos de tonos Android configurados:", activity)
+
+
+# 6) Servicio en primer plano de la llamada (micrófono + CPU + Wi-Fi activos).
+service_kt = pathlib.Path("android/app/src/main/kotlin/com/amigos/audio_chat/CallForegroundService.kt")
+service_kt.write_text('''package com.amigos.audio_chat
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+
+class CallForegroundService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val title = intent?.getStringExtra("title") ?: "Llamada de voz"
+        val channelId = "audiochat_call"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "Llamadas en curso", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        val pending = PendingIntent.getActivity(
+            this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, channelId)
+                      else Notification.Builder(this)
+        val notification = builder
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentTitle(title)
+            .setContentText("Llamada en curso. Toca para volver")
+            .setOngoing(true)
+            .setUsesChronometer(true)
+            .setWhen(System.currentTimeMillis())
+            .setContentIntent(pending)
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(4711, notification)
+            }
+        } catch (error: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            if (wakeLock == null) {
+                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "audiochat:call").apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60 * 1000L)
+                }
+            }
+            if (wifiLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "audiochat:call").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (error: Exception) {
+            // Sin bloqueos la llamada sigue, pero puede cortarse con la pantalla apagada.
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (error: Exception) {}
+        try { wifiLock?.let { if (it.isHeld) it.release() } } catch (error: Exception) {}
+        wakeLock = null
+        wifiLock = null
+        super.onDestroy()
+    }
+}
+''', encoding="utf-8")
+print("Servicio de llamada escrito:", service_kt)

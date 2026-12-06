@@ -1950,6 +1950,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    CallService.instance.onCallLog = (topic, text) => enqueueText(topic, text);
   }
 
   @override
@@ -4988,7 +4989,7 @@ String quoteText(Map<String, dynamic> m) {
 
   /// Llamada de voz: avisa por push (como el zumbador) y suena en el otro móvil.
   Future<void> _startVoiceCall() async {
-    await CallService.instance.startCall(ringPush: () async {
+    await CallService.instance.startCall(topicId: topicId, ringPush: () async {
       await sb.functions.invoke('send-alert', body: {
         'room': room,
         'topic_id': topicId,

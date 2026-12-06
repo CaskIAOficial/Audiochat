@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -17,7 +19,29 @@ const List<String> _stunUrls = [
 /// Segundos que suena una llamada sin respuesta.
 const int _ringSeconds = 45;
 
-enum CallPhase { idle, calling, ringing, connecting, connected }
+enum CallPhase { idle, calling, ringing, connecting, connected, reconnecting }
+
+/// Segundos que se sigue intentando recuperar una llamada sin cobertura antes
+/// de rendirse (cada 4 s se reintenta sola).
+const int _reconnectGiveUpSeconds = 120;
+const int _reconnectEverySeconds = 4;
+
+/// Servicio en primer plano de Android: mantiene micrófono y red vivos al
+/// cambiar de app o con la pantalla apagada.
+const MethodChannel _nativeCall = MethodChannel('audiochat/call_service');
+
+String formatCallData(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+}
+
+String formatCallTime(int seconds) {
+  final h = seconds ~/ 3600;
+  final m = ((seconds % 3600) ~/ 60).toString().padLeft(2, '0');
+  final s = (seconds % 60).toString().padLeft(2, '0');
+  return h > 0 ? '$h:$m:$s' : '$m:$s';
+}
 
 /// Llamadas de voz entre los dos móviles. El audio va directo de móvil a móvil
 /// (WebRTC). Supabase Realtime solo lleva mensajes pequeños de señalización
@@ -40,6 +64,25 @@ class CallService extends ChangeNotifier {
   bool speakerOn = false;
   int seconds = 0;
   String? notice; // mensaje corto al terminar (por ejemplo "No contesta")
+  bool minimized = false; // la llamada sigue, pero se ve la app con una barra arriba
+  int dataBytes = 0; // datos gastados en esta llamada (enviados + recibidos)
+  int reconnectLeft = 0; // segundos que faltan para rendirse al reconectar
+  int reconnectAttempt = 0;
+  List<MediaDeviceInfo> outputs = [];
+  String? outputId;
+
+  /// Lo asigna la app: guarda en el chat el mensaje "Llamada finalizada".
+  Future<void> Function(String topicId, String text)? onCallLog;
+  String _topicId = '';
+  bool _connectedOnce = false;
+  DateTime? _startedAt;
+  DateTime? _reconnectStart;
+  Timer? _reconnectTimer;
+  Timer? _graceTimer;
+  bool _statsBusy = false;
+  final Map<String, int> _pairMax = {};
+  String? _lastOfferSdp;
+  Map<String, dynamic>? _lastAnswer;
 
   // Estado interno de la llamada
   String _callId = '';
@@ -135,21 +178,32 @@ class CallService extends ChangeNotifier {
           await _startPeer();
           final offer = await _pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 0});
           await _pc!.setLocalDescription(offer);
+          _lastOfferSdp = offer.sdp;
           _send('offer', {'sdp': offer.sdp, 'sdpType': offer.type});
         }
         break;
       case 'offer':
         if (cid == _callId && !_isCaller && _pc != null) {
+          // Misma oferta repetida (el otro móvil reintenta sin cobertura):
+          // se reenvía la misma respuesta sin tocar la conexión.
+          if (_lastOfferSdp == '${d['sdp']}' && _lastAnswer != null) {
+            _send('answer', _lastAnswer!);
+            break;
+          }
           await _pc!.setRemoteDescription(RTCSessionDescription('${d['sdp']}', '${d['sdpType']}'));
+          _lastOfferSdp = '${d['sdp']}';
           _remoteSet = true;
           await _flushIce();
           final answer = await _pc!.createAnswer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 0});
           await _pc!.setLocalDescription(answer);
-          _send('answer', {'sdp': answer.sdp, 'sdpType': answer.type});
+          _lastAnswer = {'sdp': answer.sdp, 'sdpType': answer.type};
+          _send('answer', _lastAnswer!);
         }
         break;
       case 'answer':
         if (cid == _callId && _isCaller && _pc != null) {
+          final st = await _pc!.getSignalingState();
+          if (st != RTCSignalingState.RTCSignalingStateHaveLocalOffer) break; // respuesta repetida
           await _pc!.setRemoteDescription(RTCSessionDescription('${d['sdp']}', '${d['sdpType']}'));
           _remoteSet = true;
           await _flushIce();
@@ -197,8 +251,10 @@ class CallService extends ChangeNotifier {
 
   /// Llama al otro móvil. [ringPush] envía el aviso push (zumbador) por si la
   /// app del otro móvil está cerrada; mientras tanto la invitación se repite.
-  Future<void> startCall({Future<void> Function()? ringPush}) async {
+  Future<void> startCall({Future<void> Function()? ringPush, String topicId = ''}) async {
     if (inCall || _channel == null) return;
+    _topicId = topicId;
+    minimized = false;
     _callId = _newId();
     _isCaller = true;
     peerName = '';
@@ -269,9 +325,141 @@ class CallService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setMinimized(bool v) {
+    minimized = v;
+    notifyListeners();
+  }
+
+  /// Lista las salidas de audio (altavoz, auricular, Bluetooth, cascos).
+  Future<void> refreshOutputs() async {
+    try {
+      final all = await navigator.mediaDevices.enumerateDevices();
+      outputs = all.where((d) => d.kind == 'audiooutput').toList();
+    } catch (e) {
+      outputs = [];
+      debugPrint('Audiochat llamada: salidas de audio: $e');
+    }
+    notifyListeners();
+  }
+
+  Future<void> chooseOutput(String deviceId) async {
+    try {
+      await Helper.selectAudioOutput(deviceId);
+      outputId = deviceId;
+    } catch (e) {
+      debugPrint('Audiochat llamada: cambiar salida: $e');
+    }
+    notifyListeners();
+  }
+
+  // ───────────────────────── Reconexión sin cobertura ─────────────────────────
+
+  void _beginReconnect() {
+    if (!inCall || phase == CallPhase.reconnecting) return;
+    if (!_connectedOnce) {
+      _send('hangup');
+      _finish('Se cortó la conexión');
+      return;
+    }
+    _reconnectStart = DateTime.now();
+    reconnectAttempt = 0;
+    reconnectLeft = _reconnectGiveUpSeconds;
+    _setPhase(CallPhase.reconnecting);
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 1), (_) => _reconnectTick());
+    unawaited(_reconnectTick(force: true));
+  }
+
+  int _tickCount = 0;
+
+  Future<void> _reconnectTick({bool force = false}) async {
+    if (phase != CallPhase.reconnecting) {
+      _reconnectTimer?.cancel();
+      return;
+    }
+    final elapsed = DateTime.now().difference(_reconnectStart ?? DateTime.now()).inSeconds;
+    reconnectLeft = max(0, _reconnectGiveUpSeconds - elapsed);
+    notifyListeners();
+    if (elapsed >= _reconnectGiveUpSeconds) {
+      _send('hangup');
+      _finish('Sin cobertura: llamada terminada');
+      return;
+    }
+    if (!force && elapsed % _reconnectEverySeconds != 0) return;
+    _tickCount++;
+    reconnectAttempt = _tickCount;
+    // Solo quien llamó propone la nueva conexión; el otro la acepta.
+    if (!_isCaller || _pc == null) return;
+    try {
+      final st = await _pc!.getSignalingState();
+      if (st == RTCSignalingState.RTCSignalingStateHaveLocalOffer && _lastOfferSdp != null) {
+        _send('offer', {'sdp': _lastOfferSdp, 'sdpType': 'offer'});
+        return;
+      }
+      _remoteSet = false;
+      final offer = await _pc!.createOffer({
+        'iceRestart': true,
+        'offerToReceiveAudio': 1,
+        'offerToReceiveVideo': 0,
+      });
+      await _pc!.setLocalDescription(offer);
+      _lastOfferSdp = offer.sdp;
+      _send('offer', {'sdp': offer.sdp, 'sdpType': offer.type});
+    } catch (e) {
+      debugPrint('Audiochat llamada: reintento de conexión: $e');
+    }
+  }
+
+  // ───────────────────────── Datos y tiempo ─────────────────────────
+
+  Future<void> _tick() async {
+    final start = _startedAt;
+    if (start != null) seconds = DateTime.now().difference(start).inSeconds;
+    notifyListeners();
+    if (_statsBusy || _pc == null) return;
+    _statsBusy = true;
+    try {
+      final reports = await _pc!.getStats();
+      var fallback = 0;
+      for (final r in reports) {
+        final v = r.values;
+        int n(String k) => int.tryParse('${v[k] ?? 0}') ?? 0;
+        if (r.type == 'candidate-pair') {
+          final total = n('bytesSent') + n('bytesReceived');
+          if (total > (_pairMax[r.id] ?? 0)) _pairMax[r.id] = total;
+        } else if (r.type == 'outbound-rtp') {
+          fallback += n('bytesSent');
+        } else if (r.type == 'inbound-rtp') {
+          fallback += n('bytesReceived');
+        }
+      }
+      var sum = 0;
+      for (final b in _pairMax.values) {
+        sum += b;
+      }
+      final value = sum > 0 ? sum : fallback;
+      if (value > dataBytes) dataBytes = value;
+      notifyListeners();
+    } catch (_) {
+    } finally {
+      _statsBusy = false;
+    }
+  }
+
   // ───────────────────────── WebRTC ─────────────────────────
 
   Future<void> _startPeer() async {
+    dataBytes = 0;
+    _pairMax.clear();
+    _lastOfferSdp = null;
+    _lastAnswer = null;
+    _connectedOnce = false;
+    _tickCount = 0;
+    try {
+      await _nativeCall.invokeMethod('start', {'title': peerName.isEmpty ? 'Llamada de voz' : 'Llamada con $peerName'});
+    } catch (e) {
+      debugPrint('Audiochat llamada: servicio en primer plano: $e');
+    }
     final stream = await navigator.mediaDevices.getUserMedia({
       'audio': {'echoCancellation': true, 'noiseSuppression': true, 'autoGainControl': true},
       'video': false,
@@ -295,20 +483,30 @@ class CallService extends ChangeNotifier {
       _send('ice', {'cand': cand, 'mid': c.sdpMid, 'mline': c.sdpMLineIndex});
     };
     pc.onConnectionState = (RTCPeerConnectionState s) {
+      if (!inCall) return;
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _graceTimer?.cancel();
+        _reconnectTimer?.cancel();
         if (phase != CallPhase.connected) {
+          final wasReconnect = phase == CallPhase.reconnecting;
           _setPhase(CallPhase.connected);
-          seconds = 0;
+          if (!wasReconnect || _startedAt == null) {
+            _startedAt = DateTime.now();
+            seconds = 0;
+          }
+          _connectedOnce = true;
           _clock?.cancel();
-          _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-            seconds++;
-            notifyListeners();
-          });
+          _clock = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
           unawaited(Helper.setSpeakerphoneOn(speakerOn).catchError((Object _) {}));
+          unawaited(refreshOutputs());
         }
+      } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        // Suele recuperarse solo; si en 3 s no, se empieza a reconectar.
+        _graceTimer?.cancel();
+        _graceTimer = Timer(const Duration(seconds: 3), _beginReconnect);
       } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        _send('hangup');
-        _finish('Se cortó la conexión');
+        _graceTimer?.cancel();
+        _beginReconnect();
       }
     };
     // Si el otro lado se fue sin avisar, se detecta al desconectarse del todo.
@@ -330,6 +528,22 @@ class CallService extends ChangeNotifier {
     _inviteTimer?.cancel();
     _ringTimeout?.cancel();
     _clock?.cancel();
+    _reconnectTimer?.cancel();
+    _graceTimer?.cancel();
+    unawaited(_nativeCall.invokeMethod('stop').catchError((Object _) {}));
+    // Mensaje "Llamada finalizada" en el chat (lo guarda quien llamó y le
+    // llega al otro como cualquier mensaje).
+    if (_connectedOnce && _isCaller && _topicId.isNotEmpty && onCallLog != null) {
+      final start = _startedAt;
+      final secs = start == null ? seconds : DateTime.now().difference(start).inSeconds;
+      final text = '📞 Llamada finalizada · ${formatCallTime(secs)} · ${formatCallData(dataBytes)}';
+      unawaited(onCallLog!(_topicId, text).catchError((Object e) => debugPrint('Audiochat llamada: aviso en chat: $e')));
+    }
+    _connectedOnce = false;
+    _startedAt = null;
+    minimized = false;
+    outputs = [];
+    outputId = null;
     final pc = _pc;
     final stream = _localStream;
     _pc = null;
@@ -423,6 +637,8 @@ class _CallHostState extends State<CallHost> {
     super.dispose();
   }
 
+  bool _showOutputs = false;
+
   String _status() {
     switch (_svc.phase) {
       case CallPhase.calling:
@@ -432,12 +648,31 @@ class _CallHostState extends State<CallHost> {
       case CallPhase.connecting:
         return 'Conectando…';
       case CallPhase.connected:
-        final m = (_svc.seconds ~/ 60).toString().padLeft(2, '0');
-        final s = (_svc.seconds % 60).toString().padLeft(2, '0');
-        return '$m:$s';
+        return formatCallTime(_svc.seconds);
+      case CallPhase.reconnecting:
+        return 'Reconectando… (${_svc.reconnectLeft} s)';
       case CallPhase.idle:
         return '';
     }
+  }
+
+  bool get _live => _svc.phase == CallPhase.connected || _svc.phase == CallPhase.reconnecting;
+
+  IconData _outputIcon(MediaDeviceInfo d) {
+    final l = d.label.toLowerCase();
+    if (l.contains('blue')) return Icons.bluetooth_audio;
+    if (l.contains('head') || l.contains('wired')) return Icons.headphones;
+    if (l.contains('ear')) return Icons.phone_in_talk;
+    return Icons.volume_up;
+  }
+
+  String _outputName(MediaDeviceInfo d) {
+    final l = d.label.toLowerCase();
+    if (l.contains('blue')) return 'Bluetooth';
+    if (l.contains('head') || l.contains('wired')) return 'Auriculares';
+    if (l.contains('ear')) return 'Auricular';
+    if (l.contains('speaker')) return 'Altavoz';
+    return d.label.isEmpty ? 'Salida' : d.label;
   }
 
   Widget _round(IconData icon, Color color, VoidCallback? onTap, String label) {
@@ -458,7 +693,9 @@ class _CallHostState extends State<CallHost> {
 
   Widget _panel() {
     final ringing = _svc.phase == CallPhase.ringing;
-    final active = _svc.phase == CallPhase.connected || _svc.phase == CallPhase.connecting;
+    final active = _svc.phase == CallPhase.connected ||
+        _svc.phase == CallPhase.connecting ||
+        _svc.phase == CallPhase.reconnecting;
     final title = _svc.peerName.isEmpty ? 'Llamada de voz' : _svc.peerName;
     return Positioned.fill(
       child: Material(
@@ -475,27 +712,106 @@ class _CallHostState extends State<CallHost> {
             Text(title,
                 style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
-            Text(_status(), style: const TextStyle(color: Colors.white70, fontSize: 18)),
+            Text(_status(),
+                style: TextStyle(
+                    color: _svc.phase == CallPhase.reconnecting ? Colors.orangeAccent : Colors.white70,
+                    fontSize: 22,
+                    fontFeatures: const [FontFeature.tabularFigures()])),
+            if (_live) ...[
+              const SizedBox(height: 8),
+              Text('Datos: ${formatCallData(_svc.dataBytes)}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 15)),
+            ],
+            if (_svc.phase == CallPhase.reconnecting)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(32, 10, 32, 0),
+                child: Text('Sin cobertura. Se reintenta sola; si vuelve la señal, la llamada sigue.',
+                    textAlign: TextAlign.center, style: TextStyle(color: Colors.white38, fontSize: 13)),
+              ),
             const Spacer(flex: 3),
+            if (_showOutputs && active && _svc.outputs.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16, left: 16, right: 16),
+                child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
+                  for (final d in _svc.outputs)
+                    ChoiceChip(
+                      avatar: Icon(_outputIcon(d), size: 18),
+                      label: Text(_outputName(d)),
+                      selected: _svc.outputId == d.deviceId,
+                      onSelected: (_) {
+                        _svc.chooseOutput(d.deviceId);
+                        setState(() => _showOutputs = false);
+                      },
+                    ),
+                ]),
+              ),
             if (ringing)
               Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
                 _round(Icons.call_end, Colors.red, _svc.reject, 'Rechazar'),
                 _round(Icons.call, Colors.green, _svc.accept, 'Aceptar'),
               ])
-            else
-              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                if (active)
-                  _round(_svc.muted ? Icons.mic_off : Icons.mic,
-                      _svc.muted ? Colors.white30 : Colors.white12, _svc.toggleMute,
-                      _svc.muted ? 'Silenciado' : 'Micrófono'),
-                _round(Icons.call_end, Colors.red, _svc.hangUp, 'Colgar'),
-                if (active)
-                  _round(_svc.speakerOn ? Icons.volume_up : Icons.volume_down,
-                      _svc.speakerOn ? Colors.white30 : Colors.white12, _svc.toggleSpeaker,
-                      'Altavoz'),
-              ]),
-            const SizedBox(height: 48),
+            else ...[
+              if (active)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 26),
+                  child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                    _round(_svc.muted ? Icons.mic_off : Icons.mic,
+                        _svc.muted ? Colors.white30 : Colors.white12, _svc.toggleMute,
+                        _svc.muted ? 'Silenciado' : 'Micrófono'),
+                    _round(_svc.speakerOn ? Icons.volume_up : Icons.volume_down,
+                        _svc.speakerOn ? Colors.white30 : Colors.white12, _svc.toggleSpeaker,
+                        'Altavoz'),
+                    _round(Icons.bluetooth_audio, _showOutputs ? Colors.white30 : Colors.white12, () async {
+                      await _svc.refreshOutputs();
+                      if (mounted) setState(() => _showOutputs = !_showOutputs);
+                    }, 'Salida'),
+                    _round(Icons.close_fullscreen, Colors.white12, () => _svc.setMinimized(true), 'Minimizar'),
+                  ]),
+                ),
+              _round(Icons.call_end, Colors.red, _svc.hangUp, 'Colgar'),
+            ],
+            const SizedBox(height: 40),
           ]),
+        ),
+      ),
+    );
+  }
+
+  /// Barra verde arriba cuando la llamada está minimizada: se sigue usando la
+  /// app y un toque vuelve a la pantalla de llamada.
+  Widget _banner() {
+    final reconnecting = _svc.phase == CallPhase.reconnecting;
+    final text = reconnecting
+        ? 'Reconectando… (${_svc.reconnectLeft} s)'
+        : _svc.phase == CallPhase.connected
+            ? 'Llamada en curso · ${formatCallTime(_svc.seconds)} · ${formatCallData(_svc.dataBytes)}'
+            : 'Conectando…';
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: Material(
+        color: reconnecting ? Colors.orange.shade800 : Colors.green.shade700,
+        child: SafeArea(
+          bottom: false,
+          child: InkWell(
+            onTap: () => _svc.setMinimized(false),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(children: [
+                const Icon(Icons.call, color: Colors.white, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text(text,
+                        style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600))),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.call_end, color: Colors.white, size: 20),
+                  onPressed: _svc.hangUp,
+                ),
+              ]),
+            ),
+          ),
         ),
       ),
     );
@@ -506,7 +822,8 @@ class _CallHostState extends State<CallHost> {
     final notice = _svc.notice;
     return Stack(children: [
       Positioned.fill(child: widget.child),
-      if (_svc.inCall) _panel(),
+      if (_svc.inCall && !_svc.minimized) _panel(),
+      if (_svc.inCall && _svc.minimized && _svc.phase != CallPhase.ringing) _banner(),
       if (!_svc.inCall && notice != null)
         Positioned(
           left: 24,
