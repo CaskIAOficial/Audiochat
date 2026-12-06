@@ -17,9 +17,12 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           URL=$(echo "$SUPABASE_URL" | sed -E 's#^(https?://[^/]+).*#\1#')
-          curl --fail-with-body -sS -X POST "$URL/rest/v1/keepalive?on_conflict=id" \
+          # La tabla keepalive no existe en Supabase: se hace una lectura real
+          # de una tabla que sí existe (topics) para contar como actividad.
+          CODE=$(curl -sS -o /tmp/ping.json -w "%{http_code}" \
+            "$URL/rest/v1/topics?select=id&limit=1" \
             -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Content-Type: application/json" \
-            -H "Prefer: resolution=merge-duplicates,return=minimal" \
-            -d "{\"id\":1,\"pinged_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
-          echo "OK: $(date -u)"
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+          echo "HTTP $CODE"
+          head -c 200 /tmp/ping.json; echo
+          case "$CODE" in 2??) echo "OK: $(date -u)";; *) exit 1;; esac
