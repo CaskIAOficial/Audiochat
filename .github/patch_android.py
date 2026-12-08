@@ -107,13 +107,27 @@ for perm in (
         fg_perms += '    <uses-permission android:name="%s"/>\n' % perm
 if fg_perms:
     text = text.replace("<application", fg_perms + "    <application", 1)
+if "ScheduledNotificationReceiver" not in text:
+    receivers = (
+        '        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />\n'
+        '        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="android.intent.action.BOOT_COMPLETED"/>\n'
+        '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n'
+        '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n'
+        '                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>\n'
+        '            </intent-filter>\n'
+        '        </receiver>\n'
+        '        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver" />\n'
+    )
+    text = text.replace("</application>", receivers + "    </application>", 1)
 if "CallForegroundService" not in text:
     service = '        <service android:name=".CallForegroundService" android:exported="false" android:foregroundServiceType="microphone"/>\n'
     if "</application>" not in text:
         sys.exit("No se encontro </application> en AndroidManifest.xml")
     text = text.replace("</application>", service + "    </application>", 1)
 manifest.write_text(text, encoding="utf-8")
-if "CallForegroundService" not in text or "FOREGROUND_SERVICE_MICROPHONE" not in text:
+if "CallForegroundService" not in text or "FOREGROUND_SERVICE_MICROPHONE" not in text or "ScheduledNotificationBootReceiver" not in text:
     sys.exit("No se pudo declarar el servicio de llamada en el manifest")
 print("Servicio de llamada declarado en el manifest")
 
