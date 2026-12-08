@@ -353,7 +353,7 @@ class MainActivity : FlutterActivity() {
                                     ch.vibrationPattern = pattern
                                     val attrs = AudioAttributes.Builder()
                                         .setUsage(AudioAttributes.USAGE_ALARM)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIC)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                         .build()
                                     ch.setSound(Uri.parse("android.resource://" + packageName + "/raw/" + sound), attrs)
                                     ch.setBypassDnd(true)
