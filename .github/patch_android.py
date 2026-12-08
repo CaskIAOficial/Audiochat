@@ -98,6 +98,10 @@ for perm in (
     "android.permission.WAKE_LOCK",
     "android.permission.ACCESS_WIFI_STATE",
     "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.VIBRATE",
 ):
     if perm not in text:
         fg_perms += '    <uses-permission android:name="%s"/>\n' % perm
@@ -482,3 +486,49 @@ class CallForegroundService : Service() {
 }
 ''', encoding="utf-8")
 print("Servicio de llamada escrito:", service_kt)
+
+
+# 7) Sonidos de los recordatorios (uno distinto por nivel) y reglas para que
+#    R8 no borre los recursos raw que solo se usan por nombre.
+raw = pathlib.Path("android/app/src/main/res/raw")
+raw.mkdir(parents=True, exist_ok=True)
+RATE = 22050
+
+
+def _tone(freq, dur, vol=0.6, fade=0.02):
+    n = int(RATE * dur)
+    out = []
+    for i in range(n):
+        t = i / RATE
+        env = min(1.0, t / fade, (dur - t) / fade)
+        v = vol * env * (math.sin(2 * math.pi * freq * t) + 0.35 * math.sin(2 * math.pi * freq * 2 * t)) / 1.35
+        out.append(int(max(-1.0, min(1.0, v)) * 32767))
+    return out
+
+
+def _gap(dur):
+    return [0] * int(RATE * dur)
+
+
+def _write(name, samples):
+    with wave.open(str(raw / (name + ".wav")), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(b"".join(struct.pack("<h", x) for x in samples))
+
+
+_write("reminder_soft", _tone(660, 0.35, 0.4))
+_write("reminder_mid", _tone(784, 0.25) + _gap(0.1) + _tone(784, 0.25))
+_write("reminder_near", _tone(740, 0.2) + _gap(0.06) + _tone(880, 0.2) + _gap(0.06) + _tone(988, 0.3))
+_now = []
+for _ in range(3):
+    _now += _tone(988, 0.22, 0.8) + _gap(0.05) + _tone(1319, 0.22, 0.8) + _gap(0.05) + _tone(1568, 0.4, 0.8) + _gap(0.25)
+_write("reminder_now", _now)
+(raw / "keep.xml").write_text(
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<resources xmlns:tools="http://schemas.android.com/tools" '
+    'tools:keep="@raw/reminder_soft,@raw/reminder_mid,@raw/reminder_near,@raw/reminder_now" />\n',
+    encoding="utf-8",
+)
+print("Sonidos de recordatorio generados:", sorted(x.name for x in raw.iterdir()))

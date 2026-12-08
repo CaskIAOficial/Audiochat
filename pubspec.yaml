@@ -30,6 +30,7 @@ dependencies:
   open_filex: ^4.6.0
   whisper_ggml: ^2.10.0
   flutter_webrtc: ^1.7.0
+  timezone: ^0.9.4
 
 # Arregla un error de compilación: record_linux 0.7.x es incompatible
 # con record_platform_interface 1.6 (no afecta a Android).

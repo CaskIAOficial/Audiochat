@@ -26,6 +26,7 @@ import 'package:video_trimmer/video_trimmer.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 import 'package:whisper_ggml/whisper_ggml.dart';
 import 'call_service.dart';
+import 'reminders.dart';
 import 'media_service.dart';
 
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
@@ -1834,6 +1835,11 @@ Future<void> _initializeAudiochat() async {
     'audiochat_buzzer_v4', 'Zumbador', description: 'Avisos urgentes para entrar en un tema', importance: Importance.max));
   await androidNotifications?.createNotificationChannel(const AndroidNotificationChannel(
     'audiochat_player', 'Reproductor de audio', description: 'Controles del audio en reproducción', importance: Importance.low));
+  try {
+    await Reminders.init();
+  } catch (e) {
+    debugPrint('Audiochat recordatorios: $e');
+  }
   if (_firebaseReady) {
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       final topicId = message.data['topic_id']?.toString().trim();
@@ -3171,6 +3177,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       appBar: AppBar(
         title: const Text('Temas'),
         actions: [
+          IconButton(
+            tooltip: 'Recordatorios',
+            icon: const Icon(Icons.notifications_none),
+            onPressed: () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => const RemindersScreen())),
+          ),
           IconButton(
             tooltip: 'Ajustes',
             icon: ValueListenableBuilder<int?>(
