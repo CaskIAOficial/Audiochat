@@ -255,7 +255,12 @@ activity = pathlib.Path("android/app/src/main/kotlin/com/amigos/audio_chat/MainA
 activity.parent.mkdir(parents=True, exist_ok=True)
 activity.write_text('''package com.amigos.audio_chat
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ContentValues
+import android.content.Context
+import android.media.AudioAttributes
+import android.net.Uri
 import android.content.ContentUris
 import android.content.Intent
 import android.os.Build
@@ -314,6 +319,53 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (error: Exception) {
                     result.error("CALL_SERVICE_FAILED", error.message, null)
+                }
+            }
+
+        // Recordatorios: zona horaria, permiso de No molestar y canales que lo saltan.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audiochat/reminders_native")
+            .setMethodCallHandler { call, result ->
+                try {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    when (call.method) {
+                        "timezone" -> result.success(java.util.TimeZone.getDefault().id)
+                        "hasDndAccess" -> result.success(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) nm.isNotificationPolicyAccessGranted else false
+                        )
+                        "openDndSettings" -> {
+                            val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        }
+                        "createBypassChannels" -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val list = call.argument<List<Map<String, Any>>>("channels") ?: emptyList()
+                                for (spec in list) {
+                                    val id = spec["id"] as String
+                                    if (nm.getNotificationChannel(id) != null) continue
+                                    val name = spec["name"] as String
+                                    val sound = spec["sound"] as String
+                                    val pattern = (spec["pattern"] as List<*>).map { (it as Number).toLong() }.toLongArray()
+                                    val ch = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH)
+                                    ch.description = "Avisos de tus recordatorios"
+                                    ch.enableVibration(true)
+                                    ch.vibrationPattern = pattern
+                                    val attrs = AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_ALARM)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIC)
+                                        .build()
+                                    ch.setSound(Uri.parse("android.resource://" + packageName + "/raw/" + sound), attrs)
+                                    ch.setBypassDnd(true)
+                                    nm.createNotificationChannel(ch)
+                                }
+                            }
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("REMINDERS_NATIVE_FAILED", error.message, null)
                 }
             }
 
@@ -518,17 +570,40 @@ def _write(name, samples):
         w.writeframes(b"".join(struct.pack("<h", x) for x in samples))
 
 
-_write("reminder_soft", _tone(660, 0.35, 0.4))
-_write("reminder_mid", _tone(784, 0.25) + _gap(0.1) + _tone(784, 0.25))
-_write("reminder_near", _tone(740, 0.2) + _gap(0.06) + _tone(880, 0.2) + _gap(0.06) + _tone(988, 0.3))
-_now = []
-for _ in range(3):
-    _now += _tone(988, 0.22, 0.8) + _gap(0.05) + _tone(1319, 0.22, 0.8) + _gap(0.05) + _tone(1568, 0.4, 0.8) + _gap(0.25)
-_write("reminder_now", _now)
+def _wave(freq, dur, vol, kind):
+    n = int(RATE * dur)
+    out = []
+    for i in range(n):
+        t = i / RATE
+        env = min(1.0, t / 0.015, (dur - t) / 0.015)
+        x = math.sin(2 * math.pi * freq * t)
+        if kind == "bell":
+            x = (x + 0.4 * math.sin(2 * math.pi * freq * 2.01 * t)) / 1.4 * math.exp(-3.0 * t / dur)
+            env = min(1.0, t / 0.005)
+        elif kind == "square":
+            x = 1.0 if x >= 0 else -1.0
+            x *= 0.7
+        out.append(int(max(-1.0, min(1.0, vol * env * x)) * 32767))
+    return out
+
+
+# 3 prioridades x 4 niveles. Normal: pitidos limpios. Importante: campana de
+# dos notas. Urgente: sirena de onda cuadrada. Cada nivel dura mas que el anterior.
+_names = []
+for _p, _kind, _notes in (("n", "sine", (660, 880)), ("i", "bell", (880, 1175)), ("u", "square", (900, 1300))):
+    for _t in range(4):
+        _reps = (1, 2, 3, 5)[_t]
+        _s = []
+        for _r in range(_reps):
+            for _f in _notes:
+                _s += _wave(_f, 0.18 + 0.03 * _t, 0.5 if _kind != "square" else 0.4, _kind) + _gap(0.05)
+            _s += _gap(0.12)
+        _write("rem_%s_%d" % (_p, _t), _s)
+        _names.append("@raw/rem_%s_%d" % (_p, _t))
 (raw / "keep.xml").write_text(
     '<?xml version="1.0" encoding="utf-8"?>\n'
     '<resources xmlns:tools="http://schemas.android.com/tools" '
-    'tools:keep="@raw/reminder_soft,@raw/reminder_mid,@raw/reminder_near,@raw/reminder_now" />\n',
+    'tools:keep="' + ",".join(_names) + '" />\n',
     encoding="utf-8",
 )
 print("Sonidos de recordatorio generados:", sorted(x.name for x in raw.iterdir()))

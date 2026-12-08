@@ -67,6 +67,18 @@ Future<void> _ensureWhisperTinyModel() {
     throw error;
   });
 }
+/// Pasa un audio grabado a texto con Whisper (para crear recordatorios por voz).
+Future<String> _transcribeFileForReminder(String path) async {
+  await _ensureWhisperTinyModel();
+  final result = await _whisperController.transcribe(
+    model: WhisperModel.tiny,
+    audioPath: path,
+    lang: 'es',
+  );
+  final text = result?.transcription.text.trim() ?? '';
+  if (text.isEmpty) throw StateError('No se oyó nada');
+  return text;
+}
 // Un único reproductor compartido: al cerrar una pantalla de tema no se destruye.
 final AudioPlayer _sharedChatAudioPlayer = AudioPlayer();
 final ValueNotifier<int> _sharedPlayerTick = ValueNotifier<int>(0);
@@ -1749,7 +1761,12 @@ Future<void> _initializeAudiochat() async {
     const InitializationSettings(
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
     ),
+    onDidReceiveBackgroundNotificationResponse: reminderBackgroundResponse,
     onDidReceiveNotificationResponse: (response) {
+      if (response.payload?.startsWith('rem:') == true) {
+        unawaited(Reminders.handleResponse(response));
+        return;
+      }
       if (response.actionId?.startsWith('player_') == true) {
         unawaited(_handlePlayerNotificationAction(response.actionId!));
         return;
@@ -3181,7 +3198,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             tooltip: 'Recordatorios',
             icon: const Icon(Icons.notifications_none),
             onPressed: () => Navigator.push(
-                context, MaterialPageRoute(builder: (_) => const RemindersScreen())),
+                context, MaterialPageRoute(builder: (_) => RemindersScreen(transcribe: _transcribeFileForReminder))),
           ),
           IconButton(
             tooltip: 'Ajustes',
